@@ -1,0 +1,370 @@
+@page "/"
+@rendermode @(new InteractiveWebAssemblyRenderMode(prerender: false))
+@layout Layout.MainLayout
+@inject NavigationManager Navigation
+@inject AuthenticationStateProvider AuthStateProvider
+@inject IJSRuntime JS
+
+<PageTitle>MangaScrapper Engine — Self-Hosted Manga Scraping &amp; Reader Ecosystem</PageTitle>
+
+<div class="landing-root">
+    <!-- Top Navigation -->
+    <header class="landing-nav">
+        <div class="landing-container nav-inner">
+            <a href="/" class="brand-link">
+                <div class="brand-icon">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
+                    </svg>
+                </div>
+                <span class="brand-name">MangaScrapper <span class="brand-accent">Engine</span></span>
+            </a>
+
+            <nav class="nav-links">
+                <a href="#features" class="nav-item">Features</a>
+                <a href="#reader" class="nav-item">Open Manga Reader</a>
+                <a href="https://github.com/Skyleaft/Open-Manga-Reader" target="_blank" rel="noopener noreferrer" class="nav-item">GitHub</a>
+            </nav>
+
+            <div class="nav-actions">
+                <button type="button" @onclick="ToggleTheme" class="theme-btn" title="Toggle Dark/Light Mode" aria-label="Toggle theme">
+                    @if (_isDark)
+                    {
+                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364-6.364l-.707.707M6.343 17.657l-.707.707m12.728 0l-.707-.707M6.343 6.343l-.707-.707M12 8a4 4 0 100 8 4 4 0 000-8z" />
+                        </svg>
+                    }
+                    else
+                    {
+                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
+                        </svg>
+                    }
+                </button>
+
+                @if (_isAuthenticated)
+                {
+                    <button type="button" @onclick="GoToDashboard" class="btn-primary-nav">
+                        <span>Dashboard</span>
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7l5 5m0 0l-5 5m5-5H6" />
+                        </svg>
+                    </button>
+                }
+                else
+                {
+                    <button type="button" @onclick="GoToLogin" class="btn-primary-nav">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1" />
+                        </svg>
+                        <span>Login</span>
+                    </button>
+                }
+            </div>
+        </div>
+    </header>
+
+    <!-- Hero Section -->
+    <section class="hero-section">
+        <div class="hero-glow hero-glow-1"></div>
+        <div class="hero-glow hero-glow-2"></div>
+
+        <div class="landing-container hero-content">
+            <div class="hero-badge">
+                <span class="pulse-dot"></span>
+                <span>MangaScrapper Engine v2.0</span>
+            </div>
+
+            <h1 class="hero-title">
+                Automated Manga Scraping &amp;
+                <span class="hero-gradient-text">Real-Time Library Engine</span>
+            </h1>
+
+            <p class="hero-subtitle">
+                Scrape multi-provider manga chapters in the background, enrich metadata from MyAnimeList, AniList, and MangaUpdates, monitor live SignalR progress, and read seamlessly on mobile with Open Manga Reader.
+            </p>
+
+            <div class="hero-cta-group">
+                @if (_isAuthenticated)
+                {
+                    <button type="button" @onclick="GoToDashboard" class="btn-hero-primary">
+                        <span>Open Admin Dashboard</span>
+                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M13 7l5 5m0 0l-5 5m5-5H6" />
+                        </svg>
+                    </button>
+                }
+                else
+                {
+                    <button type="button" @onclick="GoToLogin" class="btn-hero-primary">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1" />
+                        </svg>
+                        <span>Login to MangaPanel</span>
+                    </button>
+                }
+
+                <a href="https://github.com/Skyleaft/Open-Manga-Reader/releases" target="_blank" rel="noopener noreferrer" class="btn-hero-secondary">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                    </svg>
+                    <span>Download Client Reader</span>
+                </a>
+            </div>
+
+            <div class="hero-stats">
+                <div class="stat-pill">
+                    <span class="stat-label">Architecture</span>
+                    <span class="stat-value">ASP.NET Core + Blazor WASM</span>
+                </div>
+                <div class="stat-pill">
+                    <span class="stat-label">Live Telemetry</span>
+                    <span class="stat-value">SignalR WebSockets</span>
+                </div>
+                <div class="stat-pill">
+                    <span class="stat-label">Mobile Companion</span>
+                    <span class="stat-value">Flutter Open Manga Reader</span>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Features Section -->
+    <section id="features" class="features-section">
+        <div class="landing-container">
+            <div class="section-header">
+                <span class="section-tag">Engine Capabilities</span>
+                <h2 class="section-title">Everything You Need to Run Your Manga Pipeline</h2>
+                <p class="section-desc">
+                    Built for reliability, observability, and speed—from distributed scraping workers to chapter inspection and client sync.
+                </p>
+            </div>
+
+            <div class="features-grid">
+                <article class="feature-card">
+                    <div class="feature-icon icon-primary">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
+                        </svg>
+                    </div>
+                    <h3 class="feature-title">Multi-Provider Scraping Worker</h3>
+                    <p class="feature-text">
+                        Queue and process chapter downloads asynchronously via background workers with automatic missing-chapter detection and retryable job pipelines.
+                    </p>
+                </article>
+
+                <article class="feature-card">
+                    <div class="feature-icon icon-emerald">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                        </svg>
+                    </div>
+                    <h3 class="feature-title">Real-Time SignalR Progress</h3>
+                    <p class="feature-text">
+                        Watch live chapter and page-by-page download progress directly in the admin panel with instant status updates and active process controls.
+                    </p>
+                </article>
+
+                <article class="feature-card">
+                    <div class="feature-icon icon-blue">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                        </svg>
+                    </div>
+                    <h3 class="feature-title">Metadata Enrichment</h3>
+                    <p class="feature-text">
+                        Search and link entries directly with MyAnimeList (Jikan), AniList, and MangaUpdates to keep titles, genres, ratings, and covers accurate.
+                    </p>
+                </article>
+
+                <article class="feature-card">
+                    <div class="feature-icon icon-amber">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                        </svg>
+                    </div>
+                    <h3 class="feature-title">Automated Cron Scheduling</h3>
+                    <p class="feature-text">
+                        Configure recurring scrape and sync schedules using the built-in Cron builder so your library stays up to date automatically.
+                    </p>
+                </article>
+
+                <article class="feature-card">
+                    <div class="feature-icon icon-purple">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                        </svg>
+                    </div>
+                    <h3 class="feature-title">Chapter &amp; Page Inspector</h3>
+                    <p class="feature-text">
+                        Inspect downloaded chapter pages in a built-in lightbox, spot broken or fallback pages instantly, manage cover thumbnails, and bulk-clean chapters.
+                    </p>
+                </article>
+
+                <article class="feature-card">
+                    <div class="feature-icon icon-rose">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                        </svg>
+                    </div>
+                    <h3 class="feature-title">JWT Auth &amp; Progression Sync</h3>
+                    <p class="feature-text">
+                        Role-based access control for administrators and authenticated APIs for user libraries and multi-device reading progression sync.
+                    </p>
+                </article>
+            </div>
+        </div>
+    </section>
+
+    <!-- Open Manga Reader (Flutter) Section -->
+    <section id="reader" class="reader-section">
+        <div class="landing-container">
+            <div class="reader-card">
+                <div class="reader-info">
+                    <div class="flutter-badge">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                            <path d="M14.314 0L2.3 12 6 15.7 21.684.013h-7.357L14.314 0zm.014 11.072L7.857 17.53l6.47 6.47H21.7l-6.46-6.468 6.46-6.46h-7.37z" />
+                        </svg>
+                        <span>Flutter Client Companion</span>
+                    </div>
+
+                    <h2 class="reader-title">Open Manga Reader</h2>
+                    <p class="reader-desc">
+                        Take your scraped manga library anywhere. <strong>Open Manga Reader</strong> is an open-source Flutter mobile client built specifically to pair with MangaScrapper Engine—giving you a fast, clean reading experience connected directly to your self-hosted backend.
+                    </p>
+
+                    <ul class="reader-highlights">
+                        <li>
+                            <span class="check-dot">✓</span>
+                            <span>Built with <strong>Flutter &amp; Dart</strong> for smooth cross-platform mobile performance</span>
+                        </li>
+                        <li>
+                            <span class="check-dot">✓</span>
+                            <span>Connects directly to your <strong>MangaScrapper API</strong> for browsing &amp; reading</span>
+                        </li>
+                        <li>
+                            <span class="check-dot">✓</span>
+                            <span>Syncs personal library bookmarks &amp; chapter reading progression</span>
+                        </li>
+                        <li>
+                            <span class="check-dot">✓</span>
+                            <span>100% open-source on GitHub (<code class="repo-code">Skyleaft/Open-Manga-Reader</code>)</span>
+                        </li>
+                    </ul>
+
+                    <div class="reader-actions">
+                        <a href="https://github.com/Skyleaft/Open-Manga-Reader/releases" target="_blank" rel="noopener noreferrer" class="btn-download-reader">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                            </svg>
+                            <span>Download Client Reader</span>
+                        </a>
+
+                        <a href="https://github.com/Skyleaft/Open-Manga-Reader" target="_blank" rel="noopener noreferrer" class="btn-github-repo">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                                <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" />
+                            </svg>
+                            <span>View Repository</span>
+                        </a>
+                    </div>
+                </div>
+
+                <div class="reader-visual">
+                    <div class="phone-mockup">
+                        <div class="phone-notch"></div>
+                        <div class="phone-screen">
+                            <div class="phone-header">
+                                <span class="phone-app-name">Open Manga Reader</span>
+                                <span class="phone-pill">Flutter</span>
+                            </div>
+                            <div class="phone-banner">
+                                <div class="phone-banner-title">Synced with MangaScrapper</div>
+                                <div class="phone-banner-sub">Ready to read offline &amp; online</div>
+                            </div>
+                            <div class="phone-list">
+                                <div class="phone-row">
+                                    <div class="phone-thumb thumb-1"></div>
+                                    <div class="phone-meta">
+                                        <div class="phone-title-line"></div>
+                                        <div class="phone-sub-line"></div>
+                                    </div>
+                                    <span class="phone-ch-badge">Ch. 142</span>
+                                </div>
+                                <div class="phone-row">
+                                    <div class="phone-thumb thumb-2"></div>
+                                    <div class="phone-meta">
+                                        <div class="phone-title-line short"></div>
+                                        <div class="phone-sub-line"></div>
+                                    </div>
+                                    <span class="phone-ch-badge">Ch. 88</span>
+                                </div>
+                                <div class="phone-row">
+                                    <div class="phone-thumb thumb-3"></div>
+                                    <div class="phone-meta">
+                                        <div class="phone-title-line"></div>
+                                        <div class="phone-sub-line"></div>
+                                    </div>
+                                    <span class="phone-ch-badge">Ch. 54</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Footer -->
+    <footer class="landing-footer">
+        <div class="landing-container footer-inner">
+            <p class="footer-copy">© 2026 MangaScrapper Engine v2.0 — Self-Hosted Manga Pipeline</p>
+            <div class="footer-links">
+                <a href="/login">Admin Login</a>
+                <a href="https://github.com/Skyleaft/Open-Manga-Reader" target="_blank" rel="noopener noreferrer">Open Manga Reader</a>
+                <a href="https://github.com/Skyleaft/Open-Manga-Reader/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+            </div>
+        </div>
+    </footer>
+</div>
+
+@code {
+    private bool _isAuthenticated;
+    private bool _isDark;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var authState = await AuthStateProvider.GetAuthenticationStateAsync();
+        _isAuthenticated = authState.User.Identity?.IsAuthenticated ?? false;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try
+            {
+                _isDark = await JS.InvokeAsync<bool>("themeManager.initTheme");
+                StateHasChanged();
+            }
+            catch
+            {
+                // Ignore JS interop errors during prerender/teardown
+            }
+        }
+    }
+
+    private async Task ToggleTheme()
+    {
+        try
+        {
+            _isDark = await JS.InvokeAsync<bool>("themeManager.toggleDark");
+        }
+        catch
+        {
+            // Ignore JS interop errors
+        }
+    }
+
+    private void GoToLogin() => Navigation.NavigateTo("/login");
+    private void GoToDashboard() => Navigation.NavigateTo("/admin/dashboard");
+}

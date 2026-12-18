@@ -1303,6 +1303,10 @@
     
     private HubConnection? _hubConnection;
     private Guid _currentJoinedMangaId;
+    private Guid _loadedMangaId;
+    private CancellationTokenSource? _refreshChaptersCts;
+    private readonly CancellationTokenSource _disposeCts = new();
+    private bool _isRefreshingChapters;
 
     // Real-Time Scraping Progress State
     private bool _isScrapingActive = false;
@@ -1353,11 +1357,67 @@
 
     protected override async Task OnParametersSetAsync()
     {
-        if (MangaId != Guid.Empty)
+        if (MangaId != Guid.Empty && MangaId != _loadedMangaId)
         {
+            _loadedMangaId = MangaId;
             await LoadManga();
             await SetupSignalR();
         }
+    }
+
+    private bool IsForCurrentManga(System.Text.Json.JsonElement payload)
+    {
+        return MangaId != Guid.Empty &&
+               payload.TryGetProperty("mangaId", out var mangaIdProp) &&
+               mangaIdProp.ValueKind == System.Text.Json.JsonValueKind.String &&
+               Guid.TryParse(mangaIdProp.GetString(), out var eventMangaId) &&
+               eventMangaId == MangaId;
+    }
+
+    private bool TryUpdateChapterInMemory(Guid chapterId, double? chapterNumber, int pageCount)
+    {
+        if (pageCount <= 0 || Chapters.Count == 0)
+            return false;
+
+        var index = chapterId != Guid.Empty
+            ? Chapters.FindIndex(c => c.Id == chapterId)
+            : -1;
+
+        if (index < 0 && chapterNumber.HasValue)
+        {
+            index = Chapters.FindIndex(c => Math.Abs(c.Number - chapterNumber.Value) < 0.0001);
+        }
+
+        if (index < 0)
+            return false;
+
+        var existing = Chapters[index];
+        if (existing.TotalPages != pageCount)
+        {
+            Chapters[index] = existing with { TotalPages = pageCount };
+        }
+        return true;
+    }
+
+    private void ScheduleRefreshChapters(int delayMs = 3000)
+    {
+        _refreshChaptersCts?.Cancel();
+        _refreshChaptersCts?.Dispose();
+        _refreshChaptersCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+        var token = _refreshChaptersCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delayMs, token);
+                await RefreshChapters(token);
+            }
+            catch (OperationCanceledException)
+            {
+                // Debounced by a newer event or cancelled on disposal
+            }
+        }, token);
     }
 
     private async Task SetupSignalR()
@@ -1373,77 +1433,85 @@
 
                 _hubConnection.On<System.Text.Json.JsonElement>("ChaptersUpdated", async (payload) =>
                 {
-                    if (MangaId != Guid.Empty)
-                    {
-                        var match = false;
-                        if (payload.TryGetProperty("mangaId", out var mangaIdProp))
-                        {
-                            if (mangaIdProp.ValueKind == System.Text.Json.JsonValueKind.String &&
-                                Guid.TryParse(mangaIdProp.GetString(), out var eventMangaId) &&
-                                eventMangaId == MangaId)
-                            {
-                                match = true;
-                            }
-                        }
+                    if (!IsForCurrentManga(payload))
+                        return;
 
-                        if (match)
+                    var chapterId = payload.TryGetProperty("chapterId", out var chIdProp) && Guid.TryParse(chIdProp.GetString(), out var parsedId)
+                        ? parsedId
+                        : Guid.Empty;
+                    double? chapterNumber = payload.TryGetProperty("chapterNumber", out var chNumProp) && chNumProp.ValueKind == System.Text.Json.JsonValueKind.Number
+                        ? chNumProp.GetDouble()
+                        : null;
+                    var pageCount = payload.TryGetProperty("pageCount", out var pageCountProp) && pageCountProp.ValueKind == System.Text.Json.JsonValueKind.Number
+                        ? pageCountProp.GetInt32()
+                        : 0;
+
+                    await InvokeAsync(() =>
+                    {
+                        var updatedInMemory = TryUpdateChapterInMemory(chapterId, chapterNumber, pageCount);
+                        if (updatedInMemory)
                         {
-                            await RefreshChapters();
+                            StateHasChanged();
+                            // Debounce full API sync until the scraping burst settles
+                            ScheduleRefreshChapters(3000);
                         }
-                    }
+                        else
+                        {
+                            // New chapter not yet in local list: short debounce collapses duplicate Group+All deliveries
+                            ScheduleRefreshChapters(500);
+                        }
+                    });
                 });
 
                 _hubConnection.On<System.Text.Json.JsonElement>("ChapterScrapingProgress", async (payload) =>
                 {
-                    if (MangaId != Guid.Empty)
+                    if (!IsForCurrentManga(payload))
+                        return;
+
+                    await InvokeAsync(() =>
                     {
-                        var match = false;
-                        if (payload.TryGetProperty("mangaId", out var mangaIdProp))
-                        {
-                            if (mangaIdProp.ValueKind == System.Text.Json.JsonValueKind.String &&
-                                Guid.TryParse(mangaIdProp.GetString(), out var eventMangaId) &&
-                                eventMangaId == MangaId)
-                            {
-                                match = true;
-                            }
-                        }
+                        _isScrapingActive = true;
+                        if (payload.TryGetProperty("chapterNumber", out var chProp)) _scrapingChapterNumber = chProp.GetDouble();
+                        if (payload.TryGetProperty("chapterId", out var chIdProp) && Guid.TryParse(chIdProp.GetString(), out var chId)) _scrapingChapterId = chId;
+                        if (payload.TryGetProperty("downloadedPages", out var dlProp)) _scrapingDownloadedPages = dlProp.GetInt32();
+                        if (payload.TryGetProperty("totalPages", out var totalProp)) _scrapingTotalPages = totalProp.GetInt32();
+                        if (payload.TryGetProperty("percent", out var pctProp)) _scrapingPercent = pctProp.GetInt32();
+                        if (payload.TryGetProperty("status", out var statusProp)) _scrapingStatus = statusProp.GetString() ?? "InProgress";
 
-                        if (match)
+                        if (_scrapingStatus == "Completed")
                         {
-                            _isScrapingActive = true;
-                            if (payload.TryGetProperty("chapterNumber", out var chProp)) _scrapingChapterNumber = chProp.GetDouble();
-                            if (payload.TryGetProperty("chapterId", out var chIdProp) && Guid.TryParse(chIdProp.GetString(), out var chId)) _scrapingChapterId = chId;
-                            if (payload.TryGetProperty("downloadedPages", out var dlProp)) _scrapingDownloadedPages = dlProp.GetInt32();
-                            if (payload.TryGetProperty("totalPages", out var totalProp)) _scrapingTotalPages = totalProp.GetInt32();
-                            if (payload.TryGetProperty("percent", out var pctProp)) _scrapingPercent = pctProp.GetInt32();
-                            if (payload.TryGetProperty("status", out var statusProp)) _scrapingStatus = statusProp.GetString() ?? "InProgress";
-
-                            if (_scrapingStatus == "Completed")
+                            TryUpdateChapterInMemory(_scrapingChapterId, _scrapingChapterNumber, _scrapingTotalPages);
+                            ScheduleRefreshChapters(3000);
+                            _ = Task.Run(async () =>
                             {
-                                await RefreshChapters();
-                                _ = Task.Run(async () =>
+                                try
                                 {
-                                    await Task.Delay(4000);
+                                    await Task.Delay(4000, _disposeCts.Token);
                                     if (_scrapingStatus == "Completed" && _scrapingPercent >= 100)
                                     {
                                         _isScrapingActive = false;
                                         await InvokeAsync(StateHasChanged);
                                     }
-                                });
-                            }
-                            else if (_scrapingStatus == "Failed")
+                                }
+                                catch (OperationCanceledException) { }
+                            });
+                        }
+                        else if (_scrapingStatus == "Failed")
+                        {
+                            _ = Task.Run(async () =>
                             {
-                                _ = Task.Run(async () =>
+                                try
                                 {
-                                    await Task.Delay(5000);
+                                    await Task.Delay(5000, _disposeCts.Token);
                                     _isScrapingActive = false;
                                     await InvokeAsync(StateHasChanged);
-                                });
-                            }
-
-                            await InvokeAsync(StateHasChanged);
+                                }
+                                catch (OperationCanceledException) { }
+                            });
                         }
-                    }
+
+                        StateHasChanged();
+                    });
                 });
 
                 await _hubConnection.StartAsync();
@@ -1465,20 +1533,32 @@
         }
     }
 
-    private async Task RefreshChapters()
+    private async Task RefreshChapters(CancellationToken ct = default)
     {
+        if (_isRefreshingChapters || ct.IsCancellationRequested || _disposeCts.IsCancellationRequested || MangaId == Guid.Empty)
+            return;
+
+        _isRefreshingChapters = true;
         try
         {
-            var chapters = await Http.GetApiDataAsync<List<ChapterResponse>>($"/api/v1/manga/{MangaId}/chapters");
-            if (chapters != null)
+            var chapters = await Http.GetApiDataAsync<List<ChapterResponse>>($"/api/v1/manga/{MangaId}/chapters", ct);
+            if (chapters != null && !ct.IsCancellationRequested)
             {
                 Chapters = chapters;
                 await InvokeAsync(StateHasChanged);
             }
         }
+        catch (OperationCanceledException)
+        {
+            // Ignore cancellation
+        }
         catch (Exception ex)
         {
             Console.WriteLine($"[MangaDetailModal] Error refreshing chapters via SignalR: {ex.Message}");
+        }
+        finally
+        {
+            _isRefreshingChapters = false;
         }
     }
 
@@ -2212,6 +2292,11 @@
 
     public async ValueTask DisposeAsync()
     {
+        _refreshChaptersCts?.Cancel();
+        _refreshChaptersCts?.Dispose();
+        _disposeCts.Cancel();
+        _disposeCts.Dispose();
+
         if (_hubConnection != null)
         {
             try
