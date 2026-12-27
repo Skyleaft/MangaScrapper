@@ -117,6 +117,54 @@ public class KomikuService : ScrapperServiceBase
         return ThumbnailHelper.RemoveQueryString(firstUrl);
     }
 
+    public static string ExtractRichText(JsonElement? element)
+    {
+        if (element == null || element.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+            return string.Empty;
+
+        var el = element.Value;
+        if (el.ValueKind == JsonValueKind.String)
+            return el.GetString()?.Trim() ?? string.Empty;
+
+        if (el.ValueKind == JsonValueKind.Object)
+        {
+            if (el.TryGetProperty("text", out var textProp) && textProp.ValueKind == JsonValueKind.String)
+                return textProp.GetString() ?? string.Empty;
+
+            if (el.TryGetProperty("content", out var contentProp) && contentProp.ValueKind == JsonValueKind.Array)
+            {
+                var parts = new List<string>();
+                foreach (var child in contentProp.EnumerateArray())
+                {
+                    var childText = ExtractRichText(child);
+                    if (!string.IsNullOrWhiteSpace(childText))
+                        parts.Add(childText);
+                }
+
+                var isDoc = el.TryGetProperty("type", out var typeProp) &&
+                            typeProp.ValueKind == JsonValueKind.String &&
+                            string.Equals(typeProp.GetString(), "doc", StringComparison.OrdinalIgnoreCase);
+
+                return string.Join(isDoc ? "\n\n" : string.Empty, parts).Trim();
+            }
+        }
+
+        if (el.ValueKind == JsonValueKind.Array)
+        {
+            var parts = new List<string>();
+            foreach (var child in el.EnumerateArray())
+            {
+                var childText = ExtractRichText(child);
+                if (!string.IsNullOrWhiteSpace(childText))
+                    parts.Add(childText);
+            }
+
+            return string.Join("\n\n", parts).Trim();
+        }
+
+        return string.Empty;
+    }
+
     private static string ExtractCreatorName(JsonElement? creator)
     {
         if (creator == null || creator.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
@@ -181,7 +229,9 @@ public class KomikuService : ScrapperServiceBase
 
         var title = TextSanitizer.SanitizeSingleLine(comic.Title);
         var author = ExtractCreatorName(comic.Creator);
-        var description = (comic.Synopsis ?? comic.Summary ?? comic.About ?? string.Empty).Trim();
+        var description = new[] { comic.Synopsis, comic.Summary, ExtractRichText(comic.About) }
+            .FirstOrDefault(s => !string.IsNullOrWhiteSpace(s))
+            ?.Trim() ?? string.Empty;
         var type = TextSanitizer.SanitizeSingleLine(comic.Type?.Name);
         var imageUrl = ExtractThumbnailUrl(comic.Thumbnail);
         var genres = comic.Genres?
@@ -593,7 +643,7 @@ public class KomikuService : ScrapperServiceBase
         public string? Summary { get; set; }
 
         [JsonPropertyName("about")]
-        public string? About { get; set; }
+        public JsonElement? About { get; set; }
 
         [JsonPropertyName("creator")]
         public JsonElement? Creator { get; set; }
