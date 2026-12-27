@@ -51,7 +51,27 @@ public class MangaDocument
     [BsonIgnoreIfNull]
     public string? Url { get; set; }
 
+    [BsonIgnoreIfNull]
+    public int? MangaBakaId { get; set; }
+
+    [BsonIgnoreIfNull]
+    public List<ExternalProviderMetadataDocument>? ExternalProviders { get; set; }
+
     public List<ChapterDocument> Chapters { get; set; } = new();
+}
+
+public class ExternalProviderMetadataDocument
+{
+    public string Provider { get; set; } = string.Empty;
+
+    [BsonIgnoreIfNull]
+    public string? ExternalId { get; set; }
+
+    [BsonIgnoreIfNull]
+    public double? Rating { get; set; }
+
+    [BsonIgnoreIfNull]
+    public double? NormalizedRating { get; set; }
 }
 
 public class WatcherStateDocument

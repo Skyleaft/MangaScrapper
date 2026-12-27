@@ -62,6 +62,9 @@ public class ScrapperMangaDocumentResponse
 {
     public Guid Id { get; set; }
     public int MalID { get; set; }
+    public int? AnilistId { get; set; }
+    public int? MangaBakaId { get; set; }
+    public List<ExternalProviderMetadataResponse>? ExternalProviders { get; set; }
     public string Title { get; set; } = string.Empty;
     public string Author { get; set; } = string.Empty;
     public string Type { get; set; } = string.Empty;

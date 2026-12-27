@@ -1,9 +1,11 @@
 using System.ComponentModel;
 using Hangfire;
+using MangaScrapper.Core.Common.Abstractions;
 using MangaScrapper.Core.Persistence;
 using MangaScrapper.Core.Persistence.Documents;
 using MangaScrapper.Core.Repositories;
 using MangaScrapper.Core.Scrapers;
+using MangaScrapper.Core.Utils;
 using MangaScrapper.Core.ValueObjects;
 using MongoDB.Driver;
 
@@ -84,6 +86,99 @@ public class DeleteMangaJob(
         var invalidChars = Path.GetInvalidFileNameChars().Union(new[] { '?', '*', ':', '|', '<', '>', '"' }).ToArray();
         var cleaned = string.Concat(title.Split(invalidChars)).TrimEnd('.', ' ');
         return string.IsNullOrEmpty(cleaned) ? "manga" : cleaned;
+    }
+}
+
+public class SyncMangaBakaJob(
+    IServiceProvider serviceProvider,
+    ILogger<SyncMangaBakaJob> logger)
+{
+    [Queue("default")]
+    [DisplayName("Sync All Library to MangaBaka Metadata")]
+    [DisableConcurrentExecution(timeoutInSeconds: 3600)]
+    public async Task ExecuteAsync(CancellationToken ct)
+    {
+        logger.LogInformation("Starting full library MangaBaka metadata sync...");
+
+        using var scope = serviceProvider.CreateScope();
+        var mangaRepository = scope.ServiceProvider.GetRequiredService<IMangaRepository>();
+        var externalMetadataService = scope.ServiceProvider.GetRequiredService<IExternalMetadataService>();
+        var mangaExternalRepository = scope.ServiceProvider.GetRequiredService<IMangaExternalRepository>();
+
+        var mangas = await mangaRepository.GetAllAsync(ct);
+        logger.LogInformation("Found {Count} manga in library to sync with MangaBaka.", mangas.Count);
+
+        var updatedCount = 0;
+        var skippedCount = 0;
+
+        foreach (var manga in mangas)
+        {
+            if (ct.IsCancellationRequested) break;
+
+            try
+            {
+                var results = await externalMetadataService.SearchMangaBakaAsync(manga.Title, manga.MangaBakaId, ct);
+                if (results.Count == 0)
+                {
+                    skippedCount++;
+                    await Task.Delay(300, ct);
+                    continue;
+                }
+
+                Aggregates.Manga? matched = null;
+                if (manga.MangaBakaId.HasValue && manga.MangaBakaId.Value > 0)
+                    matched = results.FirstOrDefault(r => r.MangaBakaId == manga.MangaBakaId);
+
+                matched ??= results.FirstOrDefault(r =>
+                    (manga.AnilistId.HasValue && manga.AnilistId.Value > 0 && r.AnilistId == manga.AnilistId) ||
+                    (manga.MalId != 0 && r.MalId == manga.MalId) ||
+                    StringHelper.IsSimilar(r.Title, manga.Title) ||
+                    StringHelper.CalculateSimilarity(r.Title, manga.Title) >= 0.8 ||
+                    r.Synonyms.Any(s => StringHelper.IsSimilar(s, manga.Title) || StringHelper.CalculateSimilarity(s, manga.Title) >= 0.85));
+
+                if (matched == null)
+                {
+                    skippedCount++;
+                    await Task.Delay(300, ct);
+                    continue;
+                }
+
+                manga.UpdateFromExternalMetadata(matched);
+                await mangaRepository.UpdateAsync(manga, ct);
+
+                try
+                {
+                    await mangaExternalRepository.IndexMangaAsync(manga, ct);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "Failed to re-index manga {Id} to Meilisearch during MangaBaka sync.", manga.Id.Value);
+                }
+
+                try
+                {
+                    await mangaExternalRepository.UpsertMangaAsync(manga, ct);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "Failed to upsert manga {Id} to Qdrant during MangaBaka sync.", manga.Id.Value);
+                }
+
+                updatedCount++;
+                await Task.Delay(300, ct);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Failed to sync MangaBaka metadata for '{Title}' (MangaBakaId: {MangaBakaId}).", manga.Title, manga.MangaBakaId);
+                skippedCount++;
+            }
+        }
+
+        logger.LogInformation(
+            "Completed full library MangaBaka sync. Updated: {UpdatedCount}, Skipped: {SkippedCount}, Total: {TotalCount}.",
+            updatedCount,
+            skippedCount,
+            mangas.Count);
     }
 }
 

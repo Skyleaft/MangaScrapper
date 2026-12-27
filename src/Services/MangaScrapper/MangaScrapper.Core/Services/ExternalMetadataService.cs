@@ -1,7 +1,10 @@
 using MangaScrapper.Core.Aggregates;
 using MangaScrapper.Core.Common.Abstractions;
 using NovaStack.Contracts.Responses;
+using System.Globalization;
 using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Web;
 
 namespace MangaScrapper.Core.Services;
@@ -15,50 +18,225 @@ public sealed class ExternalMetadataService : IExternalMetadataService
         _httpClient = httpClient;
     }
 
-    public async Task<List<Manga>> SearchJikanAsync(string title, CancellationToken ct = default)
+    /// <summary>
+    /// Searches metadata in priority order: MangaBaka (aggregates AniList, MAL, Kitsu, MangaUpdates, etc.)
+    /// -> AniList -> MangaUpdates.
+    /// </summary>
+    public async Task<List<Manga>> SearchMetadataAsync(
+        string title,
+        int? mangaBakaId = null,
+        int? anilistId = null,
+        CancellationToken ct = default)
     {
-        var query = HttpUtility.ParseQueryString(string.Empty);
-        query["q"] = title;
-        query["limit"] = "10";
+        var mangaBakaResults = await SearchMangaBakaAsync(title, mangaBakaId, ct);
+        if (mangaBakaResults.Count > 0)
+            return mangaBakaResults;
+
+        var anilistResults = await SearchAnilistAsync(title, anilistId, ct);
+        if (anilistResults.Count > 0)
+            return anilistResults;
+
+        return await SearchMangaUpdatesAsync(title, null, ct);
+    }
+
+    public async Task<List<Manga>> SearchMangaBakaAsync(string title, int? mangaBakaId = null, CancellationToken ct = default)
+    {
         try
         {
-            var response = await _httpClient.GetFromJsonAsync<JikanMangaResponse>($"https://api.jikan.moe/v4/manga?{query}", ct);
-            var items = response?.Data ?? [];
-            
-            var result = new List<Manga>();
-            foreach (var item in items)
+            if (mangaBakaId.HasValue && mangaBakaId.Value > 0)
             {
-                var author = item.Authors?.FirstOrDefault()?.Name ?? "Unknown";
-                var manga = Manga.Create(
-                    title: item.Title ?? "Unknown",
-                    author: author,
-                    type: item.Type ?? "Unknown",
-                    source: "Jikan",
-                    malId: item.MalId,
-                    genres: item.Genres?.Select(g => g.Name ?? "").Where(n => !string.IsNullOrEmpty(n)).ToList() ?? [],
-                    description: item.Synopsis,
-                    imageUrl: item.Images?.Jpg?.ImageUrl ?? item.Images?.Webp?.ImageUrl,
-                    url: item.Url,
-                    rating: item.Score,
-                    status: item.Status
-                );
-                // Popularity, Members, ReleaseDate are missing in Create, we can use UpdateFromScrapper
-                manga.UpdateFromScrapper(
-                    malId: item.MalId,
-                    rating: item.Score,
-                    popularity: item.Popularity,
-                    members: item.Members,
-                    releaseDate: item.Published?.From,
-                    status: item.Status,
-                    author: author);
-                result.Add(manga);
+                var single = await _httpClient.GetFromJsonAsync<MangaBakaSingleResponse>(
+                    $"https://api.mangabaka.org/v1/series/{mangaBakaId.Value}", ct);
+                if (single?.Data != null)
+                {
+                    return [MapMangaBakaSeries(single.Data)];
+                }
             }
-            return result;
+
+            if (string.IsNullOrWhiteSpace(title))
+                return [];
+
+            var query = HttpUtility.ParseQueryString(string.Empty);
+            query["q"] = title;
+            query["limit"] = "10";
+
+            var response = await _httpClient.GetFromJsonAsync<MangaBakaSearchResponse>(
+                $"https://api.mangabaka.org/v1/series/search?{query}", ct);
+
+            var items = response?.Data ?? [];
+            return items
+                .Where(item => !string.IsNullOrWhiteSpace(item.Title) || !string.IsNullOrWhiteSpace(item.RomanizedTitle))
+                .Select(MapMangaBakaSeries)
+                .ToList();
         }
         catch
         {
             return [];
         }
+    }
+
+    public static Manga MapMangaBakaSeries(MangaBakaSeriesItem item)
+    {
+        var title = !string.IsNullOrWhiteSpace(item.Title)
+            ? item.Title
+            : item.RomanizedTitle ?? item.NativeTitle ?? "Unknown";
+
+        var author = item.Authors?.FirstOrDefault(a => !string.IsNullOrWhiteSpace(a))
+                     ?? item.Artists?.FirstOrDefault(a => !string.IsNullOrWhiteSpace(a))
+                     ?? "Unknown";
+
+        var type = CultureInfo.InvariantCulture.TextInfo.ToTitleCase(item.Type ?? "Unknown");
+
+        var status = item.Status?.ToLowerInvariant() switch
+        {
+            "releasing" => "Ongoing",
+            "completed" => "Completed",
+            "hiatus" => "On Hiatus",
+            "cancelled" or "canceled" => "Discontinued",
+            "upcoming" => "Upcoming",
+            _ => string.IsNullOrWhiteSpace(item.Status) ? "Unknown" : item.Status
+        };
+
+        DateTime? releaseDate = null;
+        if (!string.IsNullOrWhiteSpace(item.Published?.StartDate) &&
+            DateTime.TryParse(item.Published.StartDate, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsedStart))
+        {
+            releaseDate = parsedStart.ToUniversalTime();
+        }
+        else if (item.Year.HasValue && item.Year.Value > 0)
+        {
+            releaseDate = new DateTime(item.Year.Value, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        }
+
+        var synonyms = new List<string>();
+        if (!string.IsNullOrWhiteSpace(item.RomanizedTitle)) synonyms.Add(item.RomanizedTitle);
+        if (!string.IsNullOrWhiteSpace(item.NativeTitle)) synonyms.Add(item.NativeTitle);
+        if (item.SecondaryTitles != null)
+        {
+            foreach (var list in item.SecondaryTitles.Values)
+            {
+                if (list == null) continue;
+                foreach (var entry in list)
+                {
+                    if (!string.IsNullOrWhiteSpace(entry.Title))
+                        synonyms.Add(entry.Title);
+                }
+            }
+        }
+        synonyms = synonyms
+            .Where(s => !string.Equals(s, title, StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var externalProviders = new List<ExternalProviderMetadata>();
+        int malId = 0;
+        int? anilistId = null;
+
+        if (item.Source != null)
+        {
+            foreach (var (providerKey, sourceInfo) in item.Source)
+            {
+                if (sourceInfo == null) continue;
+
+                var externalId = ExtractJsonId(sourceInfo.Id);
+                var normalizedRating = sourceInfo.RatingNormalized.HasValue && sourceInfo.RatingNormalized.Value > 0
+                    ? Math.Round(sourceInfo.RatingNormalized.Value / 10.0, 2)
+                    : (double?)null;
+
+                if (string.IsNullOrWhiteSpace(externalId) && !sourceInfo.Rating.HasValue && !normalizedRating.HasValue)
+                    continue;
+
+                var normalizedKey = providerKey.Trim().ToLowerInvariant();
+                externalProviders.Add(new ExternalProviderMetadata(
+                    Provider: normalizedKey,
+                    ExternalId: externalId,
+                    Rating: sourceInfo.Rating,
+                    NormalizedRating: normalizedRating));
+
+                if (normalizedKey == "my_anime_list" && int.TryParse(externalId, out var parsedMalId) && parsedMalId > 0)
+                    malId = parsedMalId;
+                else if (normalizedKey == "anilist" && int.TryParse(externalId, out var parsedAnilistId) && parsedAnilistId > 0)
+                    anilistId = parsedAnilistId;
+            }
+        }
+
+        // Also record MangaBaka itself when it has an id
+        if (item.Id > 0)
+        {
+            var mbNormalized = item.Rating.HasValue && item.Rating.Value > 0
+                ? Math.Round(item.Rating.Value / 10.0, 2)
+                : (double?)null;
+
+            externalProviders.Insert(0, new ExternalProviderMetadata(
+                Provider: "mangabaka",
+                ExternalId: item.Id.ToString(CultureInfo.InvariantCulture),
+                Rating: item.Rating,
+                NormalizedRating: mbNormalized));
+        }
+
+        var providerRatings = externalProviders
+            .Where(p => !string.Equals(p.Provider, "mangabaka", StringComparison.OrdinalIgnoreCase) &&
+                        p.NormalizedRating.HasValue && p.NormalizedRating.Value > 0)
+            .Select(p => p.NormalizedRating!.Value)
+            .ToList();
+
+        double? averageRating = providerRatings.Count > 0
+            ? Math.Round(providerRatings.Average(), 2)
+            : (item.Rating.HasValue && item.Rating.Value > 0 ? Math.Round(item.Rating.Value / 10.0, 2) : null);
+
+        var imageUrl = item.Cover?.X350?.X2
+                       ?? item.Cover?.X350?.X1
+                       ?? item.Cover?.Raw?.Url;
+
+        var isNsfw = string.Equals(item.ContentRating, "erotica", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(item.ContentRating, "pornographic", StringComparison.OrdinalIgnoreCase);
+
+        var genres = item.Genres?.Where(g => !string.IsNullOrWhiteSpace(g)).Distinct(StringComparer.OrdinalIgnoreCase).ToList() ?? [];
+        var categories = item.Tags?.Where(t => !string.IsNullOrWhiteSpace(t)).Distinct(StringComparer.OrdinalIgnoreCase).ToList() ?? [];
+
+        var manga = Manga.Create(
+            title: title,
+            author: author,
+            type: type,
+            source: "MangaBaka",
+            malId: malId,
+            anilistId: anilistId,
+            mangaBakaId: item.Id > 0 ? item.Id : null,
+            externalProviders: externalProviders,
+            synonyms: synonyms,
+            genres: genres,
+            categories: categories,
+            description: item.Description,
+            imageUrl: imageUrl,
+            url: item.CanonicalUrl,
+            rating: averageRating,
+            status: status,
+            releaseDate: releaseDate,
+            nsfw: isNsfw);
+
+        manga.UpdateFromScrapper(
+            malId: malId,
+            rating: averageRating,
+            popularity: item.Popularity?.Global?.Current ?? 0,
+            members: 0,
+            releaseDate: releaseDate,
+            status: status,
+            author: author);
+
+        return manga;
+    }
+
+    private static string? ExtractJsonId(JsonElement? idElement)
+    {
+        if (idElement == null || idElement.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+            return null;
+
+        return idElement.Value.ValueKind switch
+        {
+            JsonValueKind.String => string.IsNullOrWhiteSpace(idElement.Value.GetString()) ? null : idElement.Value.GetString()!.Trim(),
+            JsonValueKind.Number => idElement.Value.GetRawText(),
+            _ => null
+        };
     }
 
     public async Task<List<Manga>> SearchAnilistAsync(string title, int? anilistId = null, CancellationToken ct = default)
@@ -180,6 +358,16 @@ public sealed class ExternalMetadataService : IExternalMetadataService
 
                 var mediaWithCleanedSynonyms = item with { Synonyms = synonyms };
 
+                var normalizedAnilistRating = item.AverageScore.HasValue ? item.AverageScore.Value / 10.0 : (double?)null;
+                var anilistProviders = new List<ExternalProviderMetadata>
+                {
+                    new("anilist", item.Id.ToString(CultureInfo.InvariantCulture), normalizedAnilistRating, normalizedAnilistRating)
+                };
+                if (item.IdMal.HasValue && item.IdMal.Value > 0)
+                {
+                    anilistProviders.Add(new("my_anime_list", item.IdMal.Value.ToString(CultureInfo.InvariantCulture), null, null));
+                }
+
                 var manga = Manga.Create(
                     title: titleToUse,
                     author: author,
@@ -192,8 +380,9 @@ public sealed class ExternalMetadataService : IExternalMetadataService
                     categories: item.Tags?.Select(t => t.Name).Where(n => !string.IsNullOrEmpty(n)).Cast<string>().ToList() ?? [],
                     description: item.Description,
                     imageUrl: item.CoverImage?.Large ?? item.CoverImage?.Medium ?? item.CoverImage?.ExtraLarge,
-                    rating: item.AverageScore.HasValue ? item.AverageScore.Value / 10.0 : null,
-                    status: item.Status
+                    rating: normalizedAnilistRating,
+                    status: item.Status,
+                    externalProviders: anilistProviders
                 );
                 manga.ReconstituteFromAnilist(mediaWithCleanedSynonyms);
                 mangaList.Add(manga);
@@ -203,36 +392,6 @@ public sealed class ExternalMetadataService : IExternalMetadataService
         catch
         {
             return [];
-        }
-    }
-
-    public async Task<JikanMangaItem?> GetJikanMangaInfoAsync(string title, string type, CancellationToken ct = default)
-    {
-        var query = HttpUtility.ParseQueryString(string.Empty);
-        query["q"] = title;
-        query["limit"] = "10";
-        try
-        {
-            var response = await _httpClient.GetFromJsonAsync<JikanMangaResponse>($"https://api.jikan.moe/v4/manga?{query}", ct);
-            var results = response?.Data ?? [];
-            return results.FirstOrDefault(x => string.Equals(x.Type, type, StringComparison.OrdinalIgnoreCase)) ?? results.FirstOrDefault();
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    public async Task<JikanMangaItem?> GetJikanMangaInfoByIdAsync(int malId, CancellationToken ct = default)
-    {
-        try
-        {
-            var response = await _httpClient.GetFromJsonAsync<JikanMangaSingleResponse>($"https://api.jikan.moe/v4/manga/{malId}", ct);
-            return response?.Data;
-        }
-        catch
-        {
-            return null;
         }
     }
 
@@ -257,6 +416,11 @@ public sealed class ExternalMetadataService : IExternalMetadataService
                             releaseDate = new DateTime(year, 1, 1);
                         }
 
+                        var muProviders = new List<ExternalProviderMetadata>
+                        {
+                            new("manga_updates", (details.SeriesId ?? mangaUpdateId)?.ToString(CultureInfo.InvariantCulture), details.BayesianRating, details.BayesianRating)
+                        };
+
                         var manga = Manga.Create(
                             title: details.Title ?? title,
                             author: author,
@@ -271,7 +435,8 @@ public sealed class ExternalMetadataService : IExternalMetadataService
                             imageUrl: details.Image?.Url?.Original ?? details.Image?.Url?.Thumb,
                             rating: details.BayesianRating,
                             status: details.Completed ? "Completed" : "Ongoing",
-                            releaseDate: releaseDate
+                            releaseDate: releaseDate,
+                            externalProviders: muProviders
                         );
 
                         return [manga];
@@ -358,5 +523,141 @@ public sealed class ExternalMetadataService : IExternalMetadataService
         {
             return new List<Manga>();
         }
+    }
+
+    // MangaBaka v1 API DTOs
+    public sealed class MangaBakaSearchResponse
+    {
+        [JsonPropertyName("data")]
+        public List<MangaBakaSeriesItem> Data { get; set; } = [];
+    }
+
+    public sealed class MangaBakaSingleResponse
+    {
+        [JsonPropertyName("data")]
+        public MangaBakaSeriesItem? Data { get; set; }
+    }
+
+    public sealed class MangaBakaSeriesItem
+    {
+        [JsonPropertyName("id")]
+        public int Id { get; set; }
+
+        [JsonPropertyName("canonical_url")]
+        public string? CanonicalUrl { get; set; }
+
+        [JsonPropertyName("title")]
+        public string? Title { get; set; }
+
+        [JsonPropertyName("native_title")]
+        public string? NativeTitle { get; set; }
+
+        [JsonPropertyName("romanized_title")]
+        public string? RomanizedTitle { get; set; }
+
+        [JsonPropertyName("secondary_titles")]
+        public Dictionary<string, List<MangaBakaSecondaryTitle>?>? SecondaryTitles { get; set; }
+
+        [JsonPropertyName("cover")]
+        public MangaBakaCover? Cover { get; set; }
+
+        [JsonPropertyName("authors")]
+        public List<string>? Authors { get; set; }
+
+        [JsonPropertyName("artists")]
+        public List<string>? Artists { get; set; }
+
+        [JsonPropertyName("description")]
+        public string? Description { get; set; }
+
+        [JsonPropertyName("year")]
+        public int? Year { get; set; }
+
+        [JsonPropertyName("published")]
+        public MangaBakaPublished? Published { get; set; }
+
+        [JsonPropertyName("status")]
+        public string? Status { get; set; }
+
+        [JsonPropertyName("content_rating")]
+        public string? ContentRating { get; set; }
+
+        [JsonPropertyName("type")]
+        public string? Type { get; set; }
+
+        [JsonPropertyName("rating")]
+        public double? Rating { get; set; }
+
+        [JsonPropertyName("popularity")]
+        public MangaBakaPopularity? Popularity { get; set; }
+
+        [JsonPropertyName("genres")]
+        public List<string>? Genres { get; set; }
+
+        [JsonPropertyName("tags")]
+        public List<string>? Tags { get; set; }
+
+        [JsonPropertyName("source")]
+        public Dictionary<string, MangaBakaSourceItem?>? Source { get; set; }
+    }
+
+    public sealed class MangaBakaSecondaryTitle
+    {
+        [JsonPropertyName("title")]
+        public string? Title { get; set; }
+    }
+
+    public sealed class MangaBakaCover
+    {
+        [JsonPropertyName("raw")]
+        public MangaBakaCoverRaw? Raw { get; set; }
+
+        [JsonPropertyName("x350")]
+        public MangaBakaCoverVariant? X350 { get; set; }
+    }
+
+    public sealed class MangaBakaCoverRaw
+    {
+        [JsonPropertyName("url")]
+        public string? Url { get; set; }
+    }
+
+    public sealed class MangaBakaCoverVariant
+    {
+        [JsonPropertyName("x1")]
+        public string? X1 { get; set; }
+
+        [JsonPropertyName("x2")]
+        public string? X2 { get; set; }
+    }
+
+    public sealed class MangaBakaPublished
+    {
+        [JsonPropertyName("start_date")]
+        public string? StartDate { get; set; }
+    }
+
+    public sealed class MangaBakaPopularity
+    {
+        [JsonPropertyName("global")]
+        public MangaBakaPopularityRank? Global { get; set; }
+    }
+
+    public sealed class MangaBakaPopularityRank
+    {
+        [JsonPropertyName("current")]
+        public int Current { get; set; }
+    }
+
+    public sealed class MangaBakaSourceItem
+    {
+        [JsonPropertyName("id")]
+        public JsonElement? Id { get; set; }
+
+        [JsonPropertyName("rating")]
+        public double? Rating { get; set; }
+
+        [JsonPropertyName("rating_normalized")]
+        public double? RatingNormalized { get; set; }
     }
 }

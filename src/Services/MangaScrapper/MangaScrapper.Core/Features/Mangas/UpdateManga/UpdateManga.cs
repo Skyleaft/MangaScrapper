@@ -34,7 +34,9 @@ public record UpdateMangaCommand(
     int TotalView,
     int Popularity,
     int Members,
-    string? Title = null) : ICommand<MangaSummaryResponse>;
+    string? Title = null,
+    int? MangaBakaId = null,
+    List<ExternalProviderMetadata>? ExternalProviders = null) : ICommand<MangaSummaryResponse>;
 
 public sealed class UpdateMangaCommandHandler(
     IMangaRepository mangaRepository,
@@ -133,7 +135,9 @@ public sealed class UpdateMangaCommandHandler(
             command.Nsfw,
             command.Status,
             command.ReleaseDate,
-            command.TotalView);
+            command.TotalView,
+            command.MangaBakaId,
+            command.ExternalProviders);
 
         await mangaRepository.UpdateAsync(manga, ct);
 
