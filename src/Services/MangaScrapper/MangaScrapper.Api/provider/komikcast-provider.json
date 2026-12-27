@@ -1,24 +1,24 @@
 {
   "ProviderName": "Komikcast",
-  "BaseUrl": "https://be.komikcast.cc",
-  "ProviderIcon": "https://v2.komikcast.fit/Icon-1.png",
+  "BaseUrl": "https://v2.komikcast.ac",
+  "ProviderIcon": "https://v2.komikcast.ac/assets/emblem-180.png",
   "MangaSelectors": {
-    "Title": "//td[text()='Judul Komik']/following-sibling::td",
-    "Author": "//td[text()='Pengarang']/following-sibling::td",
-    "Description": "//p[@class='desc']",
-    "Type": "//td[text()='Jenis Komik']/following-sibling::td",
-    "Status": "//td[text()='Status']/following-sibling::td",
-    "Genres": "//ul[@class='genre']/li/a/span",
-    "Thumbnail": "//div[@class='ims']/img"
+    "Title": "//h1[@id='series-title']",
+    "Author": "//p[contains(@class,'series-author')]",
+    "Description": "//p[@id='series-synopsis']",
+    "Type": "//dl[contains(@class,'series-facts')]//dt[text()='Format']/following-sibling::dd",
+    "Status": "//dl[contains(@class,'series-facts')]//dt[text()='Status']/following-sibling::dd",
+    "Genres": "//div[@class='genres']/a",
+    "Thumbnail": "//img[contains(@class,'detail-cover')]"
   },
   "ChapterSelectors": {
-    "Rows": "//table[@id='Daftar_Chapter']//tr[position()>1]",
-    "Link": ".//td[@class='judulseries']/a",
-    "ChapterText": ".//td[@class='judulseries']/a/span",
-    "Views": ".//td[@class='pembaca']/i",
-    "UploadDate": ".//td[@class='tanggalseries']"
+    "Rows": "//div[contains(@class,'chapter-grid')]//a[contains(@class,'chapter-row')]",
+    "Link": ".",
+    "ChapterText": ".//strong",
+    "Views": "",
+    "UploadDate": ".//time"
   },
   "PageSelectors": {
-    "Images": "//div[@id='Baca_Komik']//img[@src]"
+    "Images": "//div[contains(@class,'reading-pages')]/img[@data-reader-src or @data-source-src]"
   }
 }
