@@ -8,7 +8,24 @@ using NovaStack.SharedKernel.Results;
 
 namespace MangaScrapper.Core.Features.RecurringJobs.GetRecurringJobs;
 
-public record RecurringJobDto(string Id, string Cron, string Queue, DateTime? NextExecution, DateTime? LastExecution, string LastJobState, DateTime? CreatedAt);
+public record WatcherStatusDto(
+    DateTime? LastSeenPublishedAt,
+    DateTime LastCheckedAt,
+    int LastPagesScanned,
+    int LastEnqueuedCount);
+
+public record RecurringJobDto(
+    string Id,
+    string Cron,
+    string Queue,
+    DateTime? NextExecution,
+    DateTime? LastExecution,
+    string LastJobState,
+    DateTime? CreatedAt,
+    string? Provider = null,
+    int? ScrapLastTotalPage = null,
+    bool IsWatcher = false,
+    WatcherStatusDto? WatcherStatus = null);
 
 public record GetRecurringJobsQuery : IQuery<List<RecurringJobDto>>;
 

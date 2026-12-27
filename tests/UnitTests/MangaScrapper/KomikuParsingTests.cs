@@ -1,5 +1,7 @@
 using System.Text.Json;
 using HtmlAgilityPack;
+using MangaScrapper.Core.BackgroundJobs;
+using MangaScrapper.Core.Scrapers;
 using MangaScrapper.Core.Scrapers.Komiku;
 using Xunit;
 
@@ -279,5 +281,99 @@ public class KomikuParsingTests
 
         Assert.NotNull(response?.Comic);
         Assert.Equal(expected, KomikuService.ExtractRichText(response.Comic.About));
+    }
+
+    [Fact]
+    public void MapToLatestFeedPage_ShouldMapItemsAndCalculateHasMore()
+    {
+        var publishedAt = new DateTimeOffset(2026, 12, 27, 13, 45, 40, TimeSpan.Zero);
+        var response = new KomikuService.KomikuListResponse
+        {
+            Page = 1,
+            PerPage = 24,
+            Total = 100,
+            Items =
+            [
+                new KomikuService.KomikuComicItem
+                {
+                    Slug = "gwichonri",
+                    Title = "Gwichonri",
+                    LatestChapter = new KomikuService.KomikuChapterSummary
+                    {
+                        Number = 122,
+                        PublishedAt = publishedAt
+                    }
+                },
+                new KomikuService.KomikuComicItem
+                {
+                    Slug = "",
+                    Title = "Invalid"
+                }
+            ]
+        };
+
+        var result = KomikuService.MapToLatestFeedPage(response, "https://komiku.to/", 1);
+
+        Assert.True(result.HasMore);
+        Assert.Single(result.Items);
+        Assert.Equal("gwichonri", result.Items[0].Slug);
+        Assert.Equal("https://komiku.to/manga/gwichonri", result.Items[0].DetailUrl);
+        Assert.Equal(122, result.Items[0].LatestChapterNumber);
+        Assert.Equal(publishedAt, result.Items[0].PublishedAt);
+    }
+
+    [Fact]
+    public void FilterPageByWatermark_ShouldStopEarlyAtWatermarkAndTrackMaxDate()
+    {
+        var t1 = new DateTimeOffset(2026, 12, 27, 14, 0, 0, TimeSpan.Zero);
+        var t2 = new DateTimeOffset(2026, 12, 27, 13, 30, 0, TimeSpan.Zero);
+        var t3 = new DateTimeOffset(2026, 12, 27, 13, 0, 0, TimeSpan.Zero);
+        var watermark = new DateTime(2026, 12, 27, 13, 30, 0, DateTimeKind.Utc);
+
+        var items = new List<LatestFeedItem>
+        {
+            new("new-comic", "New Comic", "https://komiku.to/manga/new-comic", 10, t1),
+            new("already-seen", "Already Seen", "https://komiku.to/manga/already-seen", 5, t2),
+            new("older-comic", "Older Comic", "https://komiku.to/manga/older-comic", 3, t3)
+        };
+
+        var (newItems, reachedWatermark, maxPublishedAtUtc) = LatestChapterWatcherLogic.FilterPageByWatermark(items, watermark);
+
+        Assert.True(reachedWatermark);
+        Assert.Single(newItems);
+        Assert.Equal("new-comic", newItems[0].Slug);
+        Assert.Equal(t1.UtcDateTime, maxPublishedAtUtc);
+    }
+
+    [Fact]
+    public void FindMatchesToEnqueue_ShouldMatchBySlugOrTitleSkipOutdatedAndDeduplicate()
+    {
+        var idBySlug = Guid.NewGuid();
+        var idByTitle = Guid.NewGuid();
+        var idUpToDate = Guid.NewGuid();
+
+        var library = new List<LibraryMangaIndexEntry>
+        {
+            new(idBySlug, "Overgeared", "https://komiku.to/manga/overgeared-new/", 352),
+            new(idByTitle, "Solo Leveling", null, 199),
+            new(idUpToDate, "Gwichonri", "https://komiku.to/manga/gwichonri", 122)
+        };
+
+        var feed = new List<LatestFeedItem>
+        {
+            new("overgeared-new", "Overgeared New", "https://komiku.to/manga/overgeared-new", 353, DateTimeOffset.UtcNow),
+            new("overgeared-new", "Overgeared New", "https://komiku.to/manga/overgeared-new", 353, DateTimeOffset.UtcNow),
+            new("solo-leveling-id", "  solo   leveling ", "https://komiku.to/manga/solo-leveling-id", 200, DateTimeOffset.UtcNow),
+            new("gwichonri", "Gwichonri", "https://komiku.to/manga/gwichonri", 122, DateTimeOffset.UtcNow),
+            new("not-in-library", "Random Manga", "https://komiku.to/manga/not-in-library", 10, DateTimeOffset.UtcNow)
+        };
+
+        var matches = LatestChapterWatcherLogic.FindMatchesToEnqueue(feed, library);
+
+        Assert.Equal(2, matches.Count);
+        Assert.Equal(idBySlug.ToString(), matches[0].MangaId);
+        Assert.Equal(353, matches[0].LatestChapterNumber);
+        Assert.Equal(idByTitle.ToString(), matches[1].MangaId);
+        Assert.Equal(200, matches[1].LatestChapterNumber);
     }
 }

@@ -54,6 +54,22 @@ public class MangaDocument
     public List<ChapterDocument> Chapters { get; set; } = new();
 }
 
+public class WatcherStateDocument
+{
+    [BsonId]
+    public string Provider { get; set; } = string.Empty;
+
+    [BsonDateTimeOptions(Kind = DateTimeKind.Utc)]
+    [BsonIgnoreIfNull]
+    public DateTime? LastSeenPublishedAt { get; set; }
+
+    [BsonDateTimeOptions(Kind = DateTimeKind.Utc)]
+    public DateTime LastCheckedAt { get; set; } = DateTime.UtcNow;
+
+    public int LastPagesScanned { get; set; }
+    public int LastEnqueuedCount { get; set; }
+}
+
 public class ChapterDocument
 {
     [BsonRepresentation(BsonType.String)]

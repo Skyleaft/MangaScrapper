@@ -1,8 +1,11 @@
 using System.ComponentModel;
 using Hangfire;
+using MangaScrapper.Core.Persistence;
+using MangaScrapper.Core.Persistence.Documents;
 using MangaScrapper.Core.Repositories;
 using MangaScrapper.Core.Scrapers;
 using MangaScrapper.Core.ValueObjects;
+using MongoDB.Driver;
 
 namespace MangaScrapper.Core.BackgroundJobs;
 
@@ -84,32 +87,173 @@ public class DeleteMangaJob(
     }
 }
 
+public sealed record LibraryMangaIndexEntry(
+    Guid MangaId,
+    string Title,
+    string? Url,
+    double CurrentChapterNumber);
+
+public sealed record WatcherEnqueueCandidate(
+    string MangaId,
+    string Title,
+    string DetailUrl,
+    double LatestChapterNumber,
+    double CurrentChapterNumber);
+
+public static class LatestChapterWatcherLogic
+{
+    public static string NormalizeSlug(string? urlOrSlug)
+    {
+        if (string.IsNullOrWhiteSpace(urlOrSlug)) return string.Empty;
+
+        var trimmed = urlOrSlug.Trim();
+        string path;
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
+        {
+            path = uri.AbsolutePath;
+        }
+        else
+        {
+            var qIdx = trimmed.IndexOfAny(['?', '#']);
+            path = qIdx >= 0 ? trimmed[..qIdx] : trimmed;
+        }
+
+        path = path.Trim('/');
+        if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+
+        var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return segments[^1].Trim().ToLowerInvariant();
+    }
+
+    public static string NormalizeTitle(string? title) =>
+        string.IsNullOrWhiteSpace(title)
+            ? string.Empty
+            : string.Join(' ', title.Trim().ToLowerInvariant().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+    public static (List<LatestFeedItem> NewItems, bool ReachedWatermark, DateTime? MaxPublishedAtUtc) FilterPageByWatermark(
+        IEnumerable<LatestFeedItem> pageItems,
+        DateTime? watermarkUtc)
+    {
+        var newItems = new List<LatestFeedItem>();
+        var reachedWatermark = false;
+        DateTime? maxPublishedAt = watermarkUtc;
+
+        foreach (var item in pageItems)
+        {
+            var itemUtc = item.PublishedAt?.UtcDateTime;
+            if (itemUtc.HasValue)
+            {
+                if (!maxPublishedAt.HasValue || itemUtc.Value > maxPublishedAt.Value)
+                    maxPublishedAt = itemUtc.Value;
+
+                if (watermarkUtc.HasValue && itemUtc.Value <= watermarkUtc.Value)
+                {
+                    reachedWatermark = true;
+                    break;
+                }
+            }
+
+            newItems.Add(item);
+        }
+
+        return (newItems, reachedWatermark, maxPublishedAt);
+    }
+
+    public static List<WatcherEnqueueCandidate> FindMatchesToEnqueue(
+        IEnumerable<LatestFeedItem> feedItems,
+        IEnumerable<LibraryMangaIndexEntry> libraryEntries)
+    {
+        var bySlug = new Dictionary<string, LibraryMangaIndexEntry>(StringComparer.OrdinalIgnoreCase);
+        var byTitle = new Dictionary<string, LibraryMangaIndexEntry>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var entry in libraryEntries)
+        {
+            var slug = NormalizeSlug(entry.Url);
+            if (!string.IsNullOrEmpty(slug) && !bySlug.ContainsKey(slug))
+                bySlug[slug] = entry;
+
+            var title = NormalizeTitle(entry.Title);
+            if (!string.IsNullOrEmpty(title) && !byTitle.ContainsKey(title))
+                byTitle[title] = entry;
+        }
+
+        var matched = new List<WatcherEnqueueCandidate>();
+        var seenMangaIds = new HashSet<Guid>();
+
+        foreach (var item in feedItems)
+        {
+            if (item.LatestChapterNumber <= 0) continue;
+
+            LibraryMangaIndexEntry? entry = null;
+            var slug = NormalizeSlug(item.Slug);
+            if (!string.IsNullOrEmpty(slug))
+                bySlug.TryGetValue(slug, out entry);
+
+            if (entry == null)
+            {
+                var title = NormalizeTitle(item.Title);
+                if (!string.IsNullOrEmpty(title))
+                    byTitle.TryGetValue(title, out entry);
+            }
+
+            if (entry == null) continue;
+            if (item.LatestChapterNumber <= entry.CurrentChapterNumber) continue;
+            if (!seenMangaIds.Add(entry.MangaId)) continue;
+
+            matched.Add(new WatcherEnqueueCandidate(
+                MangaId: entry.MangaId.ToString(),
+                Title: entry.Title,
+                DetailUrl: item.DetailUrl,
+                LatestChapterNumber: item.LatestChapterNumber,
+                CurrentChapterNumber: entry.CurrentChapterNumber));
+        }
+
+        return matched;
+    }
+}
+
+public class ExtractMangaChapterJob(
+    IServiceProvider serviceProvider,
+    ILogger<ExtractMangaChapterJob> logger)
+{
+    [Queue("default")]
+    [DisplayName("Extract Latest Chapters: {2} ({0})")]
+    public async Task ExecuteAsync(string provider, string mangaId, string title, string detailUrl, CancellationToken ct)
+    {
+        using var scope = serviceProvider.CreateScope();
+        var scrapperService = scope.ServiceProvider.GetKeyedService<IScrapperService>(provider.ToLowerInvariant());
+        if (scrapperService == null)
+        {
+            logger.LogWarning("Provider {Provider} is not supported for chapter extraction.", provider);
+            return;
+        }
+
+        logger.LogInformation("Extracting latest chapters for {Title} on {Provider}", title, provider);
+        await scrapperService.ExtractManga(detailUrl, ct, false, mangaId);
+    }
+}
+
 public class LatestChapterScrapingJob(
     IServiceProvider serviceProvider,
     ILogger<LatestChapterScrapingJob> logger)
 {
     [Queue("default")]
+    [DisableConcurrentExecution(timeoutInSeconds: 300)]
     public async Task ExecuteAsync(int scrapLastTotalPage, string provider, CancellationToken ct)
     {
+        var providerKey = provider.ToLowerInvariant();
         using var scope = serviceProvider.CreateScope();
 
-        // Resolve by provider name string
-        IScrapperService? scrapperService = provider.ToLowerInvariant() switch
-        {
-            "komiku" => scope.ServiceProvider.GetKeyedService<IScrapperService>("komiku"),
-            "kiryuu" => scope.ServiceProvider.GetKeyedService<IScrapperService>("kiryuu"),
-            "komikcast" => scope.ServiceProvider.GetKeyedService<IScrapperService>("komikcast"),
-            "mangadex" => scope.ServiceProvider.GetKeyedService<IScrapperService>("mangadex"),
-            "komiktap" => scope.ServiceProvider.GetKeyedService<IScrapperService>("komiktap"),
-            "manhwadesu" => scope.ServiceProvider.GetKeyedService<IScrapperService>("manhwadesu"),
-            "doujindesu" => scope.ServiceProvider.GetKeyedService<IScrapperService>("doujindesu"),
-            "softkomik" => scope.ServiceProvider.GetKeyedService<IScrapperService>("softkomik"),
-            _ => null
-        };
-
+        var scrapperService = scope.ServiceProvider.GetKeyedService<IScrapperService>(providerKey);
         if (scrapperService == null)
         {
             logger.LogWarning("Provider {Provider} is not supported.", provider);
+            return;
+        }
+
+        if (scrapperService is ILatestFeedWatcher feedWatcher)
+        {
+            await ExecuteWatcherAsync(scope.ServiceProvider, feedWatcher, providerKey, Math.Max(1, scrapLastTotalPage), ct);
             return;
         }
 
@@ -126,5 +270,102 @@ public class LatestChapterScrapingJob(
                 }
             }
         }
+    }
+
+    private async Task ExecuteWatcherAsync(
+        IServiceProvider scopedProvider,
+        ILatestFeedWatcher feedWatcher,
+        string providerKey,
+        int maxPages,
+        CancellationToken ct)
+    {
+        var dbContext = scopedProvider.GetRequiredService<MangaMongoDbContext>();
+        var backgroundJobClient = scopedProvider.GetRequiredService<IBackgroundJobClient>();
+
+        var state = await dbContext.WatcherStates
+            .Find(x => x.Provider == providerKey)
+            .FirstOrDefaultAsync(ct);
+
+        var watermarkUtc = state?.LastSeenPublishedAt;
+        var nextWatermarkUtc = watermarkUtc;
+        var newFeedItems = new List<LatestFeedItem>();
+        var pagesScanned = 0;
+
+        for (var p = 1; p <= maxPages; p++)
+        {
+            var page = await feedWatcher.FetchLatestUpdatesAsync(p, ct);
+            pagesScanned++;
+
+            if (page.Items.Count == 0) break;
+
+            var (pageNewItems, reachedWatermark, maxPublishedAtUtc) =
+                LatestChapterWatcherLogic.FilterPageByWatermark(page.Items, watermarkUtc);
+
+            newFeedItems.AddRange(pageNewItems);
+
+            if (maxPublishedAtUtc.HasValue && (!nextWatermarkUtc.HasValue || maxPublishedAtUtc.Value > nextWatermarkUtc.Value))
+                nextWatermarkUtc = maxPublishedAtUtc.Value;
+
+            if (reachedWatermark || !page.HasMore) break;
+        }
+
+        var enqueuedCount = 0;
+        if (newFeedItems.Count > 0)
+        {
+            var libraryDocs = await dbContext.Mangas
+                .Find(Builders<MangaDocument>.Filter.Empty)
+                .Project(m => new
+                {
+                    m.Id,
+                    m.Title,
+                    m.Url,
+                    ChapterNumbers = m.Chapters.Select(c => c.Number)
+                })
+                .ToListAsync(ct);
+
+            var libraryEntries = libraryDocs.Select(m => new LibraryMangaIndexEntry(
+                m.Id,
+                m.Title,
+                m.Url,
+                m.ChapterNumbers.Any() ? m.ChapterNumbers.Max() : 0));
+
+            var matches = LatestChapterWatcherLogic.FindMatchesToEnqueue(newFeedItems, libraryEntries);
+            foreach (var match in matches)
+            {
+                logger.LogInformation(
+                    "Watcher detected new chapter {LatestChapter} (current {CurrentChapter}) for {Title} on {Provider}. Enqueueing extraction job.",
+                    match.LatestChapterNumber,
+                    match.CurrentChapterNumber,
+                    match.Title,
+                    providerKey);
+
+                backgroundJobClient.Enqueue<ExtractMangaChapterJob>(
+                    job => job.ExecuteAsync(providerKey, match.MangaId, match.Title, match.DetailUrl, CancellationToken.None));
+                enqueuedCount++;
+            }
+        }
+
+        var updatedState = new WatcherStateDocument
+        {
+            Provider = providerKey,
+            LastSeenPublishedAt = nextWatermarkUtc,
+            LastCheckedAt = DateTime.UtcNow,
+            LastPagesScanned = pagesScanned,
+            LastEnqueuedCount = enqueuedCount
+        };
+
+        await dbContext.WatcherStates.ReplaceOneAsync(
+            x => x.Provider == providerKey,
+            updatedState,
+            new ReplaceOptions { IsUpsert = true },
+            ct);
+
+        logger.LogInformation(
+            "Watcher completed for {Provider}: scanned {Pages} page(s), {NewItems} new feed item(s), enqueued {Enqueued} job(s), watermark={Watermark}.",
+            providerKey,
+            pagesScanned,
+            newFeedItems.Count,
+            enqueuedCount,
+            nextWatermarkUtc);
     }
 }

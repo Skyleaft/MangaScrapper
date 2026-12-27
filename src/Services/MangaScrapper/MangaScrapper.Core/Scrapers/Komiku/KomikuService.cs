@@ -14,7 +14,7 @@ using NovaStack.Infrastructure.Messaging;
 
 namespace MangaScrapper.Core.Scrapers.Komiku;
 
-public class KomikuService : ScrapperServiceBase
+public class KomikuService : ScrapperServiceBase, ILatestFeedWatcher
 {
     protected override string ProviderKey => "komiku";
 
@@ -319,6 +319,41 @@ public class KomikuService : ScrapperServiceBase
         return chapters;
     }
 
+    public async Task<LatestFeedPage> FetchLatestUpdatesAsync(int page, CancellationToken ct = default)
+    {
+        var safePage = Math.Max(1, page);
+        var url = $"{BaseUrl}/api/comics?page={safePage}&sort=latest";
+        var response = await GetFromJsonAsync<KomikuListResponse>(url, ct);
+        return MapToLatestFeedPage(response, BaseUrl, safePage);
+    }
+
+    public static LatestFeedPage MapToLatestFeedPage(KomikuListResponse? response, string baseUrl, int page)
+    {
+        if (response?.Items == null || response.Items.Count == 0)
+            return new LatestFeedPage([], false);
+
+        var normalizedBaseUrl = baseUrl.TrimEnd('/');
+        var items = new List<LatestFeedItem>(response.Items.Count);
+
+        foreach (var entry in response.Items)
+        {
+            if (string.IsNullOrWhiteSpace(entry.Slug)) continue;
+
+            items.Add(new LatestFeedItem(
+                Slug: entry.Slug.Trim(),
+                Title: TextSanitizer.SanitizeSingleLine(entry.Title),
+                DetailUrl: $"{normalizedBaseUrl}/manga/{entry.Slug.Trim()}",
+                LatestChapterNumber: entry.LatestChapter?.Number ?? 0,
+                PublishedAt: entry.LatestChapter?.PublishedAt));
+        }
+
+        var hasMore = response.Total > 0 && response.PerPage > 0
+            ? Math.Max(1, page) * response.PerPage < response.Total
+            : response.Items.Count >= 24;
+
+        return new LatestFeedPage(items, hasMore);
+    }
+
     public override async Task<List<SearchItem>> SearchManga(SearchRequest request, CancellationToken ct)
     {
         string url;
@@ -605,6 +640,15 @@ public class KomikuService : ScrapperServiceBase
     {
         [JsonPropertyName("items")]
         public List<KomikuComicItem> Items { get; set; } = [];
+
+        [JsonPropertyName("page")]
+        public int Page { get; set; }
+
+        [JsonPropertyName("per_page")]
+        public int PerPage { get; set; }
+
+        [JsonPropertyName("total")]
+        public int Total { get; set; }
     }
 
     public sealed class KomikuComicItem
