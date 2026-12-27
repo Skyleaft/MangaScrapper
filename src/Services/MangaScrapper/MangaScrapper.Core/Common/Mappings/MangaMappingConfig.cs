@@ -24,6 +24,10 @@ public sealed class MangaMappingConfig : IRegister
         // ── DTO & Contract Mappings ─────────────────────────────────────────
         config.NewConfig<Manga, MangaSummaryResponse>()
             .Map(dest => dest.Id, src => src.Id.Value)
+            .Map(dest => dest.MangaBakaId, src => src.MangaBakaId)
+            .Map(dest => dest.ExternalProviders, src => src.ExternalProviders.Count > 0
+                ? src.ExternalProviders.Select(p => new ExternalProviderMetadataResponse(p.Provider, p.ExternalId, p.Rating, p.NormalizedRating)).ToList()
+                : null)
             .Map(dest => dest.TotalView, src => src.Chapters.Count == 1 ? src.TotalView : src.Chapters.Sum(x => x.TotalView))
             .Map(dest => dest.LatestChapter, src => src.Chapters.OrderByDescending(c => c.Number).FirstOrDefault().Adapt<ChapterResponse>());
 
@@ -92,7 +96,9 @@ public sealed class MangaMappingConfig : IRegister
                             null
                         )
                     }
-                    : new List<Chapter>()
+                    : new List<Chapter>(),
+                doc.MangaBakaId,
+                doc.ExternalProviders
             ));
 
         // ── Persistence BSON Document Mappings ─────────────────────────────
@@ -136,11 +142,23 @@ public sealed class MangaMappingConfig : IRegister
                     c.TotalView,
                     c.UploadDate,
                     c.Pages != null ? c.Pages.Select(p => new Page(p.Id, p.ImageUrl, p.LocalImageUrl, p.Size, p.Width, p.Height, p.IsFallback)).ToList() : null
-                )).ToList() : null));
+                )).ToList() : null,
+                doc.MangaBakaId,
+                doc.ExternalProviders != null ? doc.ExternalProviders.Select(p => new ExternalProviderMetadata(p.Provider, p.ExternalId, p.Rating, p.NormalizedRating)).ToList() : null));
 
         config.NewConfig<Manga, MangaDocument>()
             .Map(dest => dest.Id, src => src.Id.Value)
             .Map(dest => dest.MalId, src => src.MalId)
+            .Map(dest => dest.MangaBakaId, src => src.MangaBakaId)
+            .Map(dest => dest.ExternalProviders, src => src.ExternalProviders.Count > 0
+                ? src.ExternalProviders.Select(p => new ExternalProviderMetadataDocument
+                {
+                    Provider = p.Provider,
+                    ExternalId = p.ExternalId,
+                    Rating = p.Rating,
+                    NormalizedRating = p.NormalizedRating
+                }).ToList()
+                : null)
             .Map(dest => dest.Chapters, src => src.Chapters.Select(c => new ChapterDocument
             {
                 Id = c.Id.Value,

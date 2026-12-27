@@ -2,6 +2,12 @@ using System.Text.Json.Serialization;
 
 namespace NovaStack.Contracts.Responses;
 
+public record ExternalProviderMetadataResponse(
+    string Provider,
+    string? ExternalId,
+    double? Rating,
+    double? NormalizedRating);
+
 public record MangaSummaryResponse(
     Guid Id,
     int MalId,
@@ -27,7 +33,10 @@ public record MangaSummaryResponse(
     DateTime UpdatedAt,
     string? Url,
     int TotalView,
-    ChapterResponse LatestChapter);
+    ChapterResponse LatestChapter,
+    int? MangaBakaId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    List<ExternalProviderMetadataResponse>? ExternalProviders = null);
 
 public record ChapterPageResponse(
     string? Url,

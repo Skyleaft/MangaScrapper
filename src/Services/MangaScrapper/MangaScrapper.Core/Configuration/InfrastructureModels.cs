@@ -34,6 +34,8 @@ public class MeiliMangaDocument
     public int MalId { get; set; }
     public int? AnilistId { get; set; }
     public long? MangaUpdateId { get; set; }
+    public int? MangaBakaId { get; set; }
+    public List<MangaScrapper.Core.Aggregates.ExternalProviderMetadata>? ExternalProviders { get; set; }
     public string Title { get; set; } = string.Empty;
     public List<string> Synonyms { get; set; } = new();
     public string Author { get; set; } = string.Empty;

@@ -650,28 +650,34 @@ public abstract class ScrapperServiceBase : IScrapperService, IProviderScrapperS
 
         try
         {
-            var anilistList = await externalService.SearchAnilistAsync(manga.Title,manga.AnilistId, ct);
-            if (anilistList.Count > 0 && manga.AnilistId != null && manga.AnilistId!=0)
-            {
-                manga.UpdateFromAnilist(anilistList.First());
-            }
-            else if (anilistList.Count > 0)
-            {
-                var matched = anilistList.FirstOrDefault(a =>
-                    (manga.MalId != 0 && a.MalId == manga.MalId) ||
-                    (manga.AnilistId.HasValue && a.AnilistId == manga.AnilistId) ||
-                    StringHelper.IsSimilar(a.Title, manga.Title) ||
-                    StringHelper.CalculateSimilarity(a.Title, manga.Title) >= 0.8);
+            var results = await externalService.SearchMetadataAsync(manga.Title, manga.MangaBakaId, manga.AnilistId, ct);
+            if (results.Count == 0)
+                return manga;
 
-                if (matched != null)
-                {
-                    manga.UpdateFromAnilist(matched);
-                }
+            Manga? matched = null;
+            if ((manga.MangaBakaId.HasValue && manga.MangaBakaId.Value > 0) ||
+                (manga.AnilistId.HasValue && manga.AnilistId.Value > 0))
+            {
+                matched = results.FirstOrDefault(r =>
+                    (manga.MangaBakaId.HasValue && manga.MangaBakaId.Value > 0 && r.MangaBakaId == manga.MangaBakaId) ||
+                    (manga.AnilistId.HasValue && manga.AnilistId.Value > 0 && r.AnilistId == manga.AnilistId));
+            }
+
+            matched ??= results.FirstOrDefault(r =>
+                (manga.MalId != 0 && r.MalId == manga.MalId) ||
+                (manga.AnilistId.HasValue && manga.AnilistId.Value > 0 && r.AnilistId == manga.AnilistId) ||
+                StringHelper.IsSimilar(r.Title, manga.Title) ||
+                StringHelper.CalculateSimilarity(r.Title, manga.Title) >= 0.8 ||
+                r.Synonyms.Any(s => StringHelper.IsSimilar(s, manga.Title) || StringHelper.CalculateSimilarity(s, manga.Title) >= 0.85));
+
+            if (matched != null)
+            {
+                manga.UpdateFromExternalMetadata(matched);
             }
         }
         catch (Exception ex)
         {
-            Logger.LogWarning(ex, "Failed to fetch AniList metadata for {MangaTitle}", manga.Title);
+            Logger.LogWarning(ex, "Failed to fetch external metadata for {MangaTitle}", manga.Title);
         }
 
         return manga;
@@ -865,6 +871,7 @@ public abstract class ScrapperServiceBase : IScrapperService, IProviderScrapperS
         var chapters = await ExtractChaptersMetadata(ct);
         mangaData.AddChapters(chapters);
         if (mangaData.Type.Contains('-')) mangaData.SetType("Manga");
+        mangaData = await UpdateMangaMetaData(mangaData, ct);
         return mangaData;
     }
 
@@ -1021,6 +1028,11 @@ public abstract class ScrapperServiceBase : IScrapperService, IProviderScrapperS
         {
             Id = manga.Id.Value,
             MalID = manga.MalId,
+            AnilistId = manga.AnilistId,
+            MangaBakaId = manga.MangaBakaId,
+            ExternalProviders = manga.ExternalProviders.Count > 0
+                ? manga.ExternalProviders.Select(p => new ExternalProviderMetadataResponse(p.Provider, p.ExternalId, p.Rating, p.NormalizedRating)).ToList()
+                : null,
             Title = manga.Title,
             Author = manga.Author,
             Type = manga.Type,

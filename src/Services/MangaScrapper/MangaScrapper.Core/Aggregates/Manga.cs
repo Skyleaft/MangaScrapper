@@ -104,11 +104,24 @@ public class Page
     }
 }
 
+public sealed record ExternalProviderMetadata(
+    string Provider,
+    string? ExternalId,
+    double? Rating,
+    double? NormalizedRating);
+
 public class Manga : Entity<MangaId>
 {
     public int MalId { get; private set; }
     public int? AnilistId { get; private set; }
     public long? MangaUpdateId { get; private set; }
+    public int? MangaBakaId { get; private set; }
+    private List<ExternalProviderMetadata> _externalProviders = [];
+    public List<ExternalProviderMetadata> ExternalProviders
+    {
+        get => _externalProviders ??= [];
+        private set => _externalProviders = value ?? [];
+    }
     public string Title { get; private set; }
     private List<string> _synonyms = [];
     public List<string> Synonyms
@@ -160,6 +173,8 @@ public class Manga : Entity<MangaId>
         int malId = 0,
         int? anilistId = null,
         long? mangaUpdateId = null,
+        int? mangaBakaId = null,
+        List<ExternalProviderMetadata>? externalProviders = null,
         List<string>? synonyms = null,
         List<string>? genres = null,
         List<string>? categories = null,
@@ -185,6 +200,8 @@ public class Manga : Entity<MangaId>
         MalId = malId;
         AnilistId = anilistId;
         MangaUpdateId = mangaUpdateId;
+        MangaBakaId = mangaBakaId;
+        ExternalProviders = externalProviders ?? [];
         Synonyms = synonyms ?? [];
         Genres = genres ?? [];
         Categories = categories ?? [];
@@ -222,14 +239,17 @@ public class Manga : Entity<MangaId>
         double? rating = null,
         string? status = null,
         DateTime? releaseDate = null,
-        bool? nsfw=null)
+        bool? nsfw = null,
+        int? mangaBakaId = null,
+        List<ExternalProviderMetadata>? externalProviders = null)
     {
         var id = MangaId.New();
         var sanitizedDescription = TextSanitizer.SanitizeDescription(description);
         var manga = new Manga(
             id, title, author, type, source,
-            malId: malId, anilistId: anilistId, mangaUpdateId: mangaUpdateId, synonyms: synonyms, genres: genres, categories: categories, description: sanitizedDescription, imageUrl: imageUrl, url: url,
-            rating: rating, status: status, releaseDate: releaseDate, nsfw:nsfw);
+            malId: malId, anilistId: anilistId, mangaUpdateId: mangaUpdateId, mangaBakaId: mangaBakaId, externalProviders: externalProviders,
+            synonyms: synonyms, genres: genres, categories: categories, description: sanitizedDescription, imageUrl: imageUrl, url: url,
+            rating: rating, status: status, releaseDate: releaseDate, nsfw: nsfw);
 
         manga.RaiseDomainEvent(new MangaCreatedDomainEvent(id, title, source));
         return manga;
@@ -260,11 +280,13 @@ public class Manga : Entity<MangaId>
         DateTime createdAt,
         DateTime updatedAt,
         string? url,
-        List<Chapter>? chapters)
+        List<Chapter>? chapters,
+        int? mangaBakaId = null,
+        List<ExternalProviderMetadata>? externalProviders = null)
     {
         return new Manga(
             id, title, author, type, "Unknown",
-            malId, anilistId, mangaUpdateId, synonyms, genres, categories, description, imageUrl, localImageUrl, thumbnailSize,
+            malId, anilistId, mangaUpdateId, mangaBakaId, externalProviders, synonyms, genres, categories, description, imageUrl, localImageUrl, thumbnailSize,
             rating, popularity, members, nsfw, status, releaseDate, totalView,
             createdAt, updatedAt, url, chapters);
     }
@@ -285,11 +307,16 @@ public class Manga : Entity<MangaId>
         bool? nsfw,
         string? status,
         DateTime? releaseDate,
-        int totalView)
+        int totalView,
+        int? mangaBakaId = null,
+        List<ExternalProviderMetadata>? externalProviders = null)
     {
         MalId = malId;
         AnilistId = anilistId;
         MangaUpdateId = mangaUpdateId;
+        MangaBakaId = mangaBakaId ?? MangaBakaId;
+        if (externalProviders != null)
+            ExternalProviders = externalProviders;
         Author = author;
         Type = type;
         Synonyms = synonyms ?? [];
@@ -387,6 +414,83 @@ public class Manga : Entity<MangaId>
         {
             Synonyms = (Synonyms ?? []).Union(other.Synonyms.Where(s => !string.IsNullOrWhiteSpace(s)), StringComparer.OrdinalIgnoreCase).ToList();
         }
+        UpdatedAt = DateTime.UtcNow;
+    }
+
+    public void UpsertProviderMetadata(ExternalProviderMetadata metadata)
+    {
+        if (string.IsNullOrWhiteSpace(metadata.Provider)) return;
+
+        var key = metadata.Provider.Trim().ToLowerInvariant();
+        var normalized = metadata with { Provider = key };
+        var existingIndex = ExternalProviders.FindIndex(p => string.Equals(p.Provider, key, StringComparison.OrdinalIgnoreCase));
+
+        if (existingIndex >= 0)
+            ExternalProviders[existingIndex] = normalized;
+        else
+            ExternalProviders.Add(normalized);
+
+        if (key == "my_anime_list" && int.TryParse(metadata.ExternalId, out var malId) && malId > 0)
+            MalId = malId;
+        else if (key == "anilist" && int.TryParse(metadata.ExternalId, out var anilistId) && anilistId > 0)
+            AnilistId = anilistId;
+        else if (key == "mangabaka" && int.TryParse(metadata.ExternalId, out var mbId) && mbId > 0)
+            MangaBakaId = mbId;
+
+        RecalculateAverageRating();
+        UpdatedAt = DateTime.UtcNow;
+    }
+
+    public void RecalculateAverageRating()
+    {
+        var ratings = ExternalProviders
+            .Where(p => p.NormalizedRating.HasValue && p.NormalizedRating.Value > 0)
+            .Select(p => p.NormalizedRating!.Value)
+            .ToList();
+
+        if (ratings.Count > 0)
+        {
+            Rating = Math.Round(ratings.Average(), 2);
+        }
+    }
+
+    public void UpdateFromExternalMetadata(Manga other)
+    {
+        if (other.MangaBakaId.HasValue) MangaBakaId = other.MangaBakaId;
+        if (other.AnilistId.HasValue && (!AnilistId.HasValue || AnilistId == 0)) AnilistId = other.AnilistId;
+        if (other.MalId != 0 && MalId == 0) MalId = other.MalId;
+        if (other.MangaUpdateId.HasValue && (!MangaUpdateId.HasValue || MangaUpdateId == 0)) MangaUpdateId = other.MangaUpdateId;
+
+        if (other.ExternalProviders != null && other.ExternalProviders.Count > 0)
+        {
+            foreach (var provider in other.ExternalProviders)
+            {
+                UpsertProviderMetadata(provider);
+            }
+        }
+        else if (other.Rating.HasValue && !Rating.HasValue)
+        {
+            Rating = other.Rating;
+        }
+
+        if (string.IsNullOrWhiteSpace(Description) && !string.IsNullOrWhiteSpace(other.Description))
+            Description = TextSanitizer.SanitizeDescription(other.Description);
+        if (other.Popularity > 0 && Popularity == 0) Popularity = other.Popularity;
+        if (other.Members > 0 && Members == 0) Members = other.Members;
+        if (!string.IsNullOrWhiteSpace(other.Status)) Status = other.Status;
+        if (other.ReleaseDate.HasValue) ReleaseDate = other.ReleaseDate;
+        if (!string.IsNullOrWhiteSpace(other.Author) && other.Author != "Unknown" && (string.IsNullOrWhiteSpace(Author) || Author == "Unknown"))
+            Author = other.Author;
+
+        if (other.Genres != null && other.Genres.Count > 0)
+            Genres = (Genres ?? []).Union(other.Genres, StringComparer.OrdinalIgnoreCase).ToList();
+
+        if (other.Categories != null && other.Categories.Count > 0)
+            Categories = (Categories ?? []).Union(other.Categories, StringComparer.OrdinalIgnoreCase).ToList();
+
+        if (other.Synonyms != null && other.Synonyms.Count > 0)
+            Synonyms = (Synonyms ?? []).Union(other.Synonyms.Where(s => !string.IsNullOrWhiteSpace(s)), StringComparer.OrdinalIgnoreCase).ToList();
+
         UpdatedAt = DateTime.UtcNow;
     }
 

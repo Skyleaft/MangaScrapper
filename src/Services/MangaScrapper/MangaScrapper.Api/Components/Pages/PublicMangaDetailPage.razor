@@ -192,41 +192,99 @@
                             }
                             @if (Manga.Rating.HasValue)
                             {
-                                <span class="px-2.5 sm:px-3 py-0.5 sm:py-1 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-lg text-[10px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5">
+                                <span class="px-2.5 sm:px-3 py-0.5 sm:py-1 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-lg text-[10px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5" title="Average rating across external providers">
                                     <svg class="w-3 sm:w-3.5 h-3 sm:h-3.5 fill-amber-500" viewBox="0 0 20 20">
                                         <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
                                     </svg>
-                                    @Manga.Rating.Value.ToString("0.0")
+                                    @Manga.Rating.Value.ToString("0.00")
                                 </span>
                             }
                             <span class="px-2.5 sm:px-3 py-0.5 sm:py-1 bg-surface border border-border-main text-slate-500 dark:text-slate-400 text-[10px] sm:text-xs font-bold rounded-lg">
                                 @Chapters.Count @(Chapters.Count == 1 ? "Chapter" : "Chapters")
                             </span>
 
-                            @* Metadata Hotlink Badges *@
-                            @if (Manga.MalId > 0)
+                            @* Per-Provider Ratings & Hotlink Badges *@
+                            @if (Manga.ExternalProviders != null && Manga.ExternalProviders.Any())
                             {
-                                <a href="https://myanimelist.net/manga/@Manga.MalId" target="_blank" rel="noopener noreferrer" title="View on MyAnimeList" class="px-2.5 sm:px-3 py-0.5 sm:py-1 bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 border border-blue-500/20 rounded-lg text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all shadow-sm group">
-                                    <span class="font-black text-blue-500">MAL</span>
-                                    <span>#@Manga.MalId</span>
-                                    <svg class="w-2.5 h-2.5 opacity-60 group-hover:opacity-100 transition-opacity" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"></path></svg>
-                                </a>
+                                @foreach (var p in Manga.ExternalProviders)
+                                {
+                                    var providerUrl = p.Provider.ToLowerInvariant() switch
+                                    {
+                                        "mangabaka" when !string.IsNullOrWhiteSpace(p.ExternalId) => $"https://mangabaka.org/manga/{p.ExternalId}",
+                                        "my_anime_list" when !string.IsNullOrWhiteSpace(p.ExternalId) => $"https://myanimelist.net/manga/{p.ExternalId}",
+                                        "anilist" when !string.IsNullOrWhiteSpace(p.ExternalId) => $"https://anilist.co/manga/{p.ExternalId}",
+                                        "kitsu" when !string.IsNullOrWhiteSpace(p.ExternalId) => $"https://kitsu.app/manga/{p.ExternalId}",
+                                        "manga_updates" when !string.IsNullOrWhiteSpace(p.ExternalId) => $"https://www.mangaupdates.com/series/{p.ExternalId}",
+                                        "anime_planet" when !string.IsNullOrWhiteSpace(p.ExternalId) => $"https://www.anime-planet.com/manga/{p.ExternalId}",
+                                        "shikimori" when !string.IsNullOrWhiteSpace(p.ExternalId) => $"https://shikimori.one/mangas/{p.ExternalId}",
+                                        _ => null
+                                    };
+                                    var shortLabel = p.Provider.ToLowerInvariant() switch
+                                    {
+                                        "mangabaka" => "MB",
+                                        "my_anime_list" => "MAL",
+                                        "anilist" => "AL",
+                                        "kitsu" => "Kitsu",
+                                        "manga_updates" => "MU",
+                                        "anime_planet" => "AP",
+                                        "shikimori" => "Shiki",
+                                        _ => p.Provider.ToUpperInvariant()
+                                    };
+                                    var badgeColors = p.Provider.ToLowerInvariant() switch
+                                    {
+                                        "mangabaka" => "bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 border-amber-500/20",
+                                        "my_anime_list" => "bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 border-blue-500/20",
+                                        "anilist" => "bg-teal-500/10 hover:bg-teal-500/20 text-teal-600 dark:text-teal-400 border-teal-500/20",
+                                        "kitsu" => "bg-orange-500/10 hover:bg-orange-500/20 text-orange-600 dark:text-orange-400 border-orange-500/20",
+                                        "manga_updates" => "bg-purple-500/10 hover:bg-purple-500/20 text-purple-600 dark:text-purple-400 border-purple-500/20",
+                                        "anime_planet" => "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
+                                        "shikimori" => "bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
+                                        _ => "bg-slate-500/10 text-slate-500 border-slate-500/20"
+                                    };
+                                    @if (!string.IsNullOrEmpty(providerUrl))
+                                    {
+                                        <a href="@providerUrl" target="_blank" rel="noopener noreferrer" title="@p.Provider" class="px-2.5 sm:px-3 py-0.5 sm:py-1 @badgeColors border rounded-lg text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all shadow-sm group">
+                                            <span class="font-black">@shortLabel</span>
+                                            @if (p.NormalizedRating.HasValue)
+                                            {
+                                                <span>★ @p.NormalizedRating.Value.ToString("0.0")</span>
+                                            }
+                                            else if (!string.IsNullOrWhiteSpace(p.ExternalId))
+                                            {
+                                                <span>#@p.ExternalId</span>
+                                            }
+                                            <svg class="w-2.5 h-2.5 opacity-60 group-hover:opacity-100 transition-opacity" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"></path></svg>
+                                        </a>
+                                    }
+                                }
                             }
-                            @if (Manga.AnilistId.HasValue && Manga.AnilistId > 0)
+                            else
                             {
-                                <a href="https://anilist.co/manga/@Manga.AnilistId" target="_blank" rel="noopener noreferrer" title="View on AniList" class="px-2.5 sm:px-3 py-0.5 sm:py-1 bg-teal-500/10 hover:bg-teal-500/20 text-teal-600 dark:text-teal-400 border border-teal-500/20 rounded-lg text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all shadow-sm group">
-                                    <span class="font-black text-teal-500">AL</span>
-                                    <span>#@Manga.AnilistId</span>
-                                    <svg class="w-2.5 h-2.5 opacity-60 group-hover:opacity-100 transition-opacity" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"></path></svg>
-                                </a>
-                            }
-                            @if (Manga.MangaUpdateId.HasValue && Manga.MangaUpdateId > 0)
-                            {
-                                <a href="https://www.mangaupdates.com/series.html?id=@Manga.MangaUpdateId" target="_blank" rel="noopener noreferrer" title="View on MangaUpdates" class="px-2.5 sm:px-3 py-0.5 sm:py-1 bg-purple-500/10 hover:bg-purple-500/20 text-purple-600 dark:text-purple-400 border border-purple-500/20 rounded-lg text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all shadow-sm group">
-                                    <span class="font-black text-purple-500">MU</span>
-                                    <span>#@Manga.MangaUpdateId</span>
-                                    <svg class="w-2.5 h-2.5 opacity-60 group-hover:opacity-100 transition-opacity" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"></path></svg>
-                                </a>
+                                @* Legacy Metadata Hotlink Badges *@
+                                @if (Manga.MalId > 0)
+                                {
+                                    <a href="https://myanimelist.net/manga/@Manga.MalId" target="_blank" rel="noopener noreferrer" title="View on MyAnimeList" class="px-2.5 sm:px-3 py-0.5 sm:py-1 bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 border border-blue-500/20 rounded-lg text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all shadow-sm group">
+                                        <span class="font-black text-blue-500">MAL</span>
+                                        <span>#@Manga.MalId</span>
+                                        <svg class="w-2.5 h-2.5 opacity-60 group-hover:opacity-100 transition-opacity" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"></path></svg>
+                                    </a>
+                                }
+                                @if (Manga.AnilistId.HasValue && Manga.AnilistId > 0)
+                                {
+                                    <a href="https://anilist.co/manga/@Manga.AnilistId" target="_blank" rel="noopener noreferrer" title="View on AniList" class="px-2.5 sm:px-3 py-0.5 sm:py-1 bg-teal-500/10 hover:bg-teal-500/20 text-teal-600 dark:text-teal-400 border border-teal-500/20 rounded-lg text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all shadow-sm group">
+                                        <span class="font-black text-teal-500">AL</span>
+                                        <span>#@Manga.AnilistId</span>
+                                        <svg class="w-2.5 h-2.5 opacity-60 group-hover:opacity-100 transition-opacity" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"></path></svg>
+                                    </a>
+                                }
+                                @if (Manga.MangaUpdateId.HasValue && Manga.MangaUpdateId > 0)
+                                {
+                                    <a href="https://www.mangaupdates.com/series.html?id=@Manga.MangaUpdateId" target="_blank" rel="noopener noreferrer" title="View on MangaUpdates" class="px-2.5 sm:px-3 py-0.5 sm:py-1 bg-purple-500/10 hover:bg-purple-500/20 text-purple-600 dark:text-purple-400 border border-purple-500/20 rounded-lg text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all shadow-sm group">
+                                        <span class="font-black text-purple-500">MU</span>
+                                        <span>#@Manga.MangaUpdateId</span>
+                                        <svg class="w-2.5 h-2.5 opacity-60 group-hover:opacity-100 transition-opacity" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"></path></svg>
+                                    </a>
+                                }
                             }
                         </div>
 

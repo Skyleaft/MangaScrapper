@@ -273,6 +273,29 @@ else
                 </button>
             </div>
 
+            <!-- Sync MangaBaka Metadata -->
+            <div class="p-4 rounded-xl bg-bg-app border border-border-main flex flex-col justify-between space-y-3">
+                <div>
+                    <div class="flex items-center justify-between mb-1">
+                        <span class="text-xs sm:text-sm font-bold text-text-main">MangaBaka Metadata</span>
+                        <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/10 text-amber-500">Multi-Provider</span>
+                    </div>
+                    <p class="text-[11px] sm:text-xs text-slate-400">Syncs entire library with MangaBaka (AniList, MAL, Kitsu, MU, AP, Shikimori) &amp; average ratings.</p>
+                </div>
+                <button @onclick="TriggerSyncMangaBaka" disabled="@isSyncingMangaBaka" class="w-full flex items-center justify-center gap-2 px-3 py-2 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-semibold rounded-xl transition-all shadow-sm cursor-pointer">
+                    @if (isSyncingMangaBaka)
+                    {
+                        <div class="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                        <span>Syncing...</span>
+                    }
+                    else
+                    {
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
+                        <span>Sync All MangaBaka</span>
+                    }
+                </button>
+            </div>
+
             <!-- Sync AniList Metadata -->
             <div class="p-4 rounded-xl bg-bg-app border border-border-main flex flex-col justify-between space-y-3">
                 <div>
@@ -404,6 +427,7 @@ else
     private bool isSyncingMeilisearch = false;
     private bool isSyncingQdrant = false;
     private bool isSyncingStorage = false;
+    private bool isSyncingMangaBaka = false;
     private bool isSyncingAnilist = false;
 
     private string? statusMessage;
@@ -556,6 +580,35 @@ else
         finally
         {
             isSyncingStorage = false;
+        }
+    }
+
+    private async Task TriggerSyncMangaBaka()
+    {
+        isSyncingMangaBaka = true;
+        statusMessage = null;
+        try
+        {
+            var response = await Http.PostAsync("/api/v1/dashboard/sync-mangabaka", null);
+            if (response.IsSuccessStatusCode)
+            {
+                statusMessage = "MangaBaka full library metadata sync queued successfully.";
+                isStatusError = false;
+            }
+            else
+            {
+                statusMessage = $"Failed to trigger MangaBaka sync (HTTP {response.StatusCode}).";
+                isStatusError = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            statusMessage = $"Error syncing MangaBaka: {ex.Message}";
+            isStatusError = true;
+        }
+        finally
+        {
+            isSyncingMangaBaka = false;
         }
     }
 
