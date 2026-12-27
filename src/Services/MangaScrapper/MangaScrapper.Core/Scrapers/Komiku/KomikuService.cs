@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Web;
 using HtmlAgilityPack;
@@ -16,6 +18,9 @@ public class KomikuService : ScrapperServiceBase
 {
     protected override string ProviderKey => "komiku";
 
+    private string? _currentSlug;
+    private int _currentTotalViews;
+
     public KomikuService(
         HttpClient httpClient,
         IMangaRepository mangaRepo,
@@ -26,34 +31,163 @@ public class KomikuService : ScrapperServiceBase
         MeilisearchService meilisearchService,
         QdrantService qdrantService,
         ILoggerFactory loggerFactory,
-        FlareSolverrService flareSolverrService) 
+        FlareSolverrService flareSolverrService)
         : base(httpClient, mangaRepo, eventBus, scopeFactory, settings, semaphore, meilisearchService, qdrantService, loggerFactory, flareSolverrService)
     {
         LoadProvider("komiku-provider.json");
     }
 
-    private HtmlDocument? doc;
+    private string BaseUrl => Provider.BaseUrl.TrimEnd('/');
+
+    public static string ExtractMangaSlug(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return string.Empty;
+
+        var trimmed = url.Trim();
+        string path;
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
+        {
+            path = uri.AbsolutePath;
+        }
+        else
+        {
+            var qIdx = trimmed.IndexOfAny(['?', '#']);
+            path = qIdx >= 0 ? trimmed[..qIdx] : trimmed;
+        }
+
+        path = path.Trim('/');
+        if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+
+        // Supports /manga/{slug}, /komik/{slug}, or plain {slug}
+        var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length >= 2 &&
+            (segments[0].Equals("manga", StringComparison.OrdinalIgnoreCase) ||
+             segments[0].Equals("komik", StringComparison.OrdinalIgnoreCase)))
+        {
+            return segments[1];
+        }
+
+        return segments[^1];
+    }
+
+    public static (string MangaSlug, string ChapterNumber) ExtractChapterRef(string url, double fallbackNumber = 0)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return (string.Empty, fallbackNumber > 0 ? fallbackNumber.ToString(CultureInfo.InvariantCulture) : string.Empty);
+        }
+
+        var trimmed = url.Trim();
+        string path;
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
+        {
+            path = uri.AbsolutePath;
+        }
+        else
+        {
+            var qIdx = trimmed.IndexOfAny(['?', '#']);
+            path = qIdx >= 0 ? trimmed[..qIdx] : trimmed;
+        }
+
+        path = path.Trim('/');
+
+        // Flat URL format used by komiku.to: /{slug}-chapter-{number}
+        var flatMatch = Regex.Match(path, @"^(?:manga/|komik/)?(?<slug>[^/]+)-chapter-(?<num>\d+(?:\.\d+)?)$", RegexOptions.IgnoreCase);
+        if (flatMatch.Success)
+        {
+            return (flatMatch.Groups["slug"].Value, flatMatch.Groups["num"].Value);
+        }
+
+        // Nested URL format fallback: /{slug}/chapter-{number}
+        var nestedMatch = Regex.Match(path, @"^(?:manga/|komik/)?(?<slug>[^/]+)/chapter-(?<num>\d+(?:\.\d+)?)$", RegexOptions.IgnoreCase);
+        if (nestedMatch.Success)
+        {
+            return (nestedMatch.Groups["slug"].Value, nestedMatch.Groups["num"].Value);
+        }
+
+        return (string.Empty, fallbackNumber > 0 ? fallbackNumber.ToString(CultureInfo.InvariantCulture) : string.Empty);
+    }
+
+    public static string ExtractThumbnailUrl(KomikuThumbnail? thumbnail)
+    {
+        if (thumbnail?.Variants == null || thumbnail.Variants.Count == 0)
+            return string.Empty;
+
+        var firstUrl = thumbnail.Variants.Values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? string.Empty;
+        return ThumbnailHelper.RemoveQueryString(firstUrl);
+    }
+
+    private static string ExtractCreatorName(JsonElement? creator)
+    {
+        if (creator == null || creator.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+            return string.Empty;
+
+        var el = creator.Value;
+        if (el.ValueKind == JsonValueKind.String)
+            return TextSanitizer.SanitizeSingleLine(el.GetString());
+
+        if (el.ValueKind == JsonValueKind.Object)
+        {
+            if (el.TryGetProperty("name", out var nameProp) && nameProp.ValueKind == JsonValueKind.String)
+                return TextSanitizer.SanitizeSingleLine(nameProp.GetString());
+            if (el.TryGetProperty("display_name", out var displayProp) && displayProp.ValueKind == JsonValueKind.String)
+                return TextSanitizer.SanitizeSingleLine(displayProp.GetString());
+            if (el.TryGetProperty("username", out var userProp) && userProp.ValueKind == JsonValueKind.String)
+                return TextSanitizer.SanitizeSingleLine(userProp.GetString());
+        }
+
+        return string.Empty;
+    }
 
     protected override Manga ExtractMangaMetadata(string url)
     {
-        doc = GetHtml(url).GetAwaiter().GetResult();
+        _currentSlug = ExtractMangaSlug(url);
+        _currentTotalViews = 0;
 
-        var title = TextSanitizer.SanitizeSingleLine(doc.DocumentNode.SelectSingleNode(Provider.MangaSelectors.Title)?.InnerText);
-        var author = TextSanitizer.SanitizeSingleLine(doc.DocumentNode.SelectSingleNode(Provider.MangaSelectors.Author)?.InnerText);
-        var descNode = doc.DocumentNode.SelectSingleNode(Provider.MangaSelectors.Description);
-        var description = TextSanitizer.SanitizeDescription(descNode);
-        var type = doc.DocumentNode.SelectSingleNode(Provider.MangaSelectors.Type)?.InnerText.Trim() ?? string.Empty;
-        var imageUrl = doc.DocumentNode.SelectSingleNode(Provider.MangaSelectors.Thumbnail)?.GetAttributeValue("src", string.Empty);
-        var genres = doc.DocumentNode.SelectNodes(Provider.MangaSelectors.Genres)?.Select(n => TextSanitizer.SanitizeSingleLine(n.InnerText)).ToList();
-
-        imageUrl = ThumbnailHelper.RemoveQueryString(imageUrl);
-
-        if (string.IsNullOrEmpty(title))
+        if (string.IsNullOrWhiteSpace(_currentSlug))
         {
-            title = TextSanitizer.SanitizeSingleLine(doc.DocumentNode.SelectSingleNode("//td[text()='Judul:']/following-sibling::td")?.InnerText);
-            author = TextSanitizer.SanitizeSingleLine(doc.DocumentNode.SelectSingleNode("//td[text()='Author:']/following-sibling::td")?.InnerText);
-            type = doc.DocumentNode.SelectSingleNode("//td[text()='Tipe:']/following-sibling::td")?.InnerText.Trim() ?? string.Empty;
+            return Manga.Create(
+                title: string.Empty,
+                author: string.Empty,
+                type: string.Empty,
+                source: ProviderKey,
+                genres: [],
+                description: string.Empty,
+                imageUrl: string.Empty);
         }
+
+        var apiUrl = $"{BaseUrl}/api/comics/{Uri.EscapeDataString(_currentSlug)}";
+        var response = GetFromJsonAsync<KomikuComicDetailResponse>(apiUrl).GetAwaiter().GetResult();
+        var comic = response?.Comic;
+
+        if (comic == null)
+        {
+            return Manga.Create(
+                title: string.Empty,
+                author: string.Empty,
+                type: string.Empty,
+                source: ProviderKey,
+                genres: [],
+                description: string.Empty,
+                imageUrl: string.Empty);
+        }
+
+        if (!string.IsNullOrWhiteSpace(comic.Slug))
+        {
+            _currentSlug = comic.Slug;
+        }
+
+        _currentTotalViews = comic.Stats?.ViewsTotal ?? 0;
+
+        var title = TextSanitizer.SanitizeSingleLine(comic.Title);
+        var author = ExtractCreatorName(comic.Creator);
+        var description = (comic.Synopsis ?? comic.Summary ?? comic.About ?? string.Empty).Trim();
+        var type = TextSanitizer.SanitizeSingleLine(comic.Type?.Name);
+        var imageUrl = ExtractThumbnailUrl(comic.Thumbnail);
+        var genres = comic.Genres?
+            .Select(g => TextSanitizer.SanitizeSingleLine(g.Name))
+            .Where(g => !string.IsNullOrWhiteSpace(g))
+            .ToList() ?? [];
 
         return Manga.Create(
             title: title,
@@ -64,20 +198,19 @@ public class KomikuService : ScrapperServiceBase
             description: description,
             imageUrl: imageUrl);
     }
-    
+
     private static List<int> GenerateChapterViews(int totalViews, int chapterCount)
     {
+        if (chapterCount <= 0) return [];
+        if (totalViews <= 0) return Enumerable.Repeat(0, chapterCount).ToList();
+
         var rand = new Random();
 
         // Step 1: generate weight (awal lebih besar)
         var weights = new double[chapterCount];
-
         for (int i = 0; i < chapterCount; i++)
         {
-            // contoh: decreasing weight
-            var baseWeight = (chapterCount - i);
-
-            // tambahin randomness biar ga terlalu linear
+            var baseWeight = chapterCount - i;
             weights[i] = baseWeight * (0.7 + rand.NextDouble() * 0.6);
         }
 
@@ -90,8 +223,6 @@ public class KomikuService : ScrapperServiceBase
 
         // Step 3: fix rounding (biar total pas)
         var diff = totalViews - views.Sum();
-
-        // distribute sisa ke random chapter
         for (int i = 0; i < diff; i++)
         {
             views[rand.Next(chapterCount)]++;
@@ -103,91 +234,30 @@ public class KomikuService : ScrapperServiceBase
     protected override async Task<List<Chapter>> ExtractChaptersMetadata(CancellationToken ct = default)
     {
         var chapters = new List<Chapter>();
-        if (doc == null) return chapters;
+        if (string.IsNullOrWhiteSpace(_currentSlug)) return chapters;
 
-        var chapterRows = doc.DocumentNode.SelectNodes(Provider.ChapterSelectors.Rows);
-        if (chapterRows == null) return chapters;
+        var apiUrl = $"{BaseUrl}/api/comics/{Uri.EscapeDataString(_currentSlug)}/chapters";
+        var response = await GetFromJsonAsync<KomikuChaptersResponse>(apiUrl, ct);
+        if (response?.Chapters == null || response.Chapters.Count == 0) return chapters;
 
-        var total = 0;
+        // Urutkan terbaru ke terlama agar konsisten dengan perilaku sebelumnya
+        var ordered = response.Chapters.OrderByDescending(c => c.Number).ToList();
+        var viewsGenerated = GenerateChapterViews(_currentTotalViews, ordered.Count);
+        var viewIndex = ordered.Count - 1;
 
-        // Coba ekstrak total pembaca dari struktur baru:
-        // <div class="viewskomik" hx-get="..." ...><section class="stats-card"><div class="stats-card__total"><p class="stats-card__figure">12.427</p>...
-        var figureNode = doc.DocumentNode.SelectSingleNode("//div[contains(@class, 'stats-card__total')]//p[contains(@class, 'stats-card__figure')]")
-                         ?? doc.DocumentNode.SelectSingleNode("//p[contains(@class, 'stats-card__figure')]");
-
-        // Jika stats-card belum ada di dokumen (karena dimuat via hx-get), ambil dari URL hx-get jika ada
-        if (figureNode == null)
+        foreach (var ch in ordered)
         {
-            var hxGet = doc.DocumentNode.SelectSingleNode("//div[contains(@class, 'viewskomik') and @hx-get]")
-                ?.GetAttributeValue("hx-get", string.Empty);
+            var numberStr = ch.Number.ToString(CultureInfo.InvariantCulture);
+            var chapterSlug = !string.IsNullOrWhiteSpace(ch.Slug) ? ch.Slug : $"chapter-{numberStr}";
+            var link = $"{BaseUrl}/{_currentSlug}-{chapterSlug}";
+            var uploadDate = ch.PublishedAt.HasValue ? ch.PublishedAt.Value.UtcDateTime : DateTime.MinValue;
 
-            if (!string.IsNullOrWhiteSpace(hxGet))
-            {
-                try
-                {
-                    var viewsDoc = await GetHtml(HttpUtility.HtmlDecode(hxGet), ct: ct);
-                    figureNode = viewsDoc.DocumentNode.SelectSingleNode("//div[contains(@class, 'stats-card__total')]//p[contains(@class, 'stats-card__figure')]")
-                                 ?? viewsDoc.DocumentNode.SelectSingleNode("//p[contains(@class, 'stats-card__figure')]");
-                }
-                catch
-                {
-                    // Abaikan error jika pemanggilan views eksternal gagal
-                }
-            }
-        }
-
-        if (figureNode != null)
-        {
-            var totalMatch = Regex.Match(figureNode.InnerText.Trim(), @"[\d\.]+");
-            var totalText = totalMatch.Value.Replace(".", "");
-            if (int.TryParse(totalText, out var t))
-            {
-                total = t;
-            }
-        }
-
-        // Fallback ke format lama jika tidak ditemukan
-        if (total == 0)
-        {
-            var dViews =
-                HttpUtility.HtmlDecode(doc.DocumentNode.SelectSingleNode("//td[text()='Pembaca:']/following-sibling::td")?.InnerText.Trim() ??
-                                       string.Empty);
-            var totalMatch = Regex.Match(dViews, @"Total:\s*([\d\.]+)");
-            var totalText = totalMatch.Groups[1].Value.Replace(".", "");
-            if (int.TryParse(totalText, out var t))
-            {
-                total = t;
-            }
-        }
-
-        var viewsGenerated = GenerateChapterViews(total, chapterRows.Count);
-        var index = chapterRows.Count - 1;
-
-        foreach (var row in chapterRows)
-        {
-            var link = row.SelectSingleNode(Provider.ChapterSelectors.Link)?.GetAttributeValue("href", string.Empty);
-            var chapterText = row.SelectSingleNode(Provider.ChapterSelectors.ChapterText)?.InnerText.Trim();
-            var viewText = row.SelectSingleNode(Provider.ChapterSelectors.Views)?.InnerText.Trim();
-            var dateText = row.SelectSingleNode(Provider.ChapterSelectors.UploadDate)?.InnerText.Trim();
-
-            if (string.IsNullOrWhiteSpace(link) || chapterText == null) continue;
-
-            var chapterNumberText = Regex.Match(chapterText.Replace("Chapter ", "", StringComparison.OrdinalIgnoreCase), @"\d+(\.\d+)?").Value;
-            var chapterNumber = double.TryParse(chapterNumberText, NumberStyles.Float, CultureInfo.InvariantCulture, out var num) ? num : 0;
-            var totalView = int.TryParse(viewText, out var view) ? view : 0;
-            var uploadDate = DateTime.TryParseExact(dateText, "dd/MM/yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
-                ? date
-                : DateTime.MinValue;
-
-            if (totalView == 0)
-            {
-                totalView = viewsGenerated[index];
-                index--;
-            }
+            var totalView = viewIndex >= 0 ? viewsGenerated[viewIndex] : 0;
+            viewIndex--;
 
             chapters.Add(new Chapter(
                 id: ChapterId.New(),
-                number: chapterNumber,
+                number: ch.Number,
                 link: link,
                 chapterProvider: Provider.ProviderName,
                 chapterProviderIcon: Provider.ProviderIcon,
@@ -201,80 +271,54 @@ public class KomikuService : ScrapperServiceBase
 
     public override async Task<List<SearchItem>> SearchManga(SearchRequest request, CancellationToken ct)
     {
-        var url = $"https://api.komiku.org/manga/page/{request.Page}/?orderby=modified&tipe={request.Type ?? ""}&genre={request.Genres?.FirstOrDefault() ?? ""}&genre2&status={request.Status ?? ""}";
-        if (!string.IsNullOrEmpty(request.Keyword))
+        string url;
+        if (!string.IsNullOrWhiteSpace(request.Keyword))
         {
-            url = $"https://api.komiku.org/?post_type=manga&s={HttpUtility.UrlEncode(request.Keyword)}";
+            url = $"{BaseUrl}/api/search?q={HttpUtility.UrlEncode(request.Keyword)}";
         }
-        var doc = await GetHtml(url, ct: ct);
+        else
+        {
+            var queryParams = new List<string>
+            {
+                $"page={Math.Max(1, request.Page)}",
+                "sort=latest"
+            };
 
+            if (!string.IsNullOrWhiteSpace(request.Type))
+                queryParams.Add($"tipe={HttpUtility.UrlEncode(request.Type.Trim().ToLowerInvariant())}");
+
+            var genre = request.Genres?.FirstOrDefault(g => !string.IsNullOrWhiteSpace(g));
+            if (!string.IsNullOrWhiteSpace(genre))
+                queryParams.Add($"genre={HttpUtility.UrlEncode(genre.Trim().ToLowerInvariant())}");
+
+            if (!string.IsNullOrWhiteSpace(request.Status))
+                queryParams.Add($"status={HttpUtility.UrlEncode(request.Status.Trim().ToLowerInvariant())}");
+
+            url = $"{BaseUrl}/api/comics?{string.Join("&", queryParams)}";
+        }
+
+        var response = await GetFromJsonAsync<KomikuListResponse>(url, ct);
         var results = new List<SearchItem>();
+        if (response?.Items == null) return results;
 
-        var nodes = doc.DocumentNode.SelectNodes("//div[@class='bge']");
-        if (nodes == null) return results;
-
-        foreach (var node in nodes)
+        foreach (var entry in response.Items)
         {
             try
             {
-                var item = new SearchItem();
+                if (string.IsNullOrWhiteSpace(entry.Slug)) continue;
 
-                var titleNode = node.SelectSingleNode(".//div[@class='kan']//h3");
-                var linkNode = node.SelectSingleNode(".//div[@class='kan']//a[1]");
-
-                item.Title = HttpUtility.HtmlDecode(titleNode?.InnerText.Trim());
-                item.DetailUrl = linkNode?.GetAttributeValue("href", "") ?? "";
-                if (!string.IsNullOrEmpty(request.Keyword))
+                var item = new SearchItem
                 {
-                    item.DetailUrl = Provider.BaseUrl+item.DetailUrl;
-                }
-
-                var imgNode = node.SelectSingleNode(".//div[@class='bgei']//img");
-                var thumbnail = imgNode?.GetAttributeValue("src", "") ?? "";
-                if (thumbnail.Contains('?'))
-                {
-                    thumbnail = thumbnail.Split('?')[0];
-                }
-                item.Thumbnail = thumbnail;
-
-                var typeNode = node.SelectSingleNode(".//div[contains(@class,'tpe1_inf')]/b");
-                var genreNode = node.SelectSingleNode(".//div[contains(@class,'tpe1_inf')]");
-
-                item.Type = typeNode?.InnerText.Trim() ?? "";
-
-                if (genreNode != null)
-                {
-                    var genreText = HtmlEntity.DeEntitize(genreNode.InnerText)
-                        .Replace(item.Type, "")
-                        .Trim();
-                    item.Genre = genreText;
-                }
-
-                var infoNode = node.SelectSingleNode(".//div[@class='kan']//span[contains(@class,'judul2')]");
-                if (infoNode != null)
-                {
-                    var text = HtmlEntity.DeEntitize(infoNode.InnerText);
-                    var parts = text.Split('|', StringSplitOptions.TrimEntries);
-                    if (parts.Length >= 2)
-                    {
-                        item.LastUpdateText = parts[1];
-                    }
-                }
-                else
-                {
-                    item.LastUpdateText = node.SelectSingleNode(".//div[@class='kan']/p")?.InnerText.Trim();
-                }
-
-                var latestNode = node.SelectSingleNode(".//div[@class='new1'][2]//span[last()]");
-                if (latestNode != null)
-                {
-                    var match = Regex.Match(latestNode.InnerText, @"([\d\.]+)");
-                    if (match.Success &&
-                        double.TryParse(match.Value, NumberStyles.Any, CultureInfo.InvariantCulture, out var chap))
-                    {
-                        item.LatestChapterNumber = chap;
-                    }
-                }
+                    Title = TextSanitizer.SanitizeSingleLine(entry.Title),
+                    DetailUrl = $"{BaseUrl}/manga/{entry.Slug}",
+                    Thumbnail = ExtractThumbnailUrl(entry.Thumbnail),
+                    Type = TextSanitizer.SanitizeSingleLine(entry.Type?.Name),
+                    Genre = entry.Genres != null
+                        ? string.Join(", ", entry.Genres.Select(g => TextSanitizer.SanitizeSingleLine(g.Name)).Where(n => !string.IsNullOrWhiteSpace(n)))
+                        : string.Empty,
+                    LatestChapterNumber = entry.LatestChapter?.Number ?? 0,
+                    LastUpdateText = entry.LatestChapter?.PublishedAt?.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture) ?? string.Empty
+                };
 
                 results.Add(item);
             }
@@ -342,6 +386,80 @@ public class KomikuService : ScrapperServiceBase
         return src.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ? string.Empty : src;
     }
 
+    private async Task<List<(string OriginalUrl, string TransformedUrl)>> FetchChapterImageUrlsAsync(
+        Chapter chapter,
+        string fullUrl,
+        CancellationToken ct)
+    {
+        var chapterImages = new List<(string OriginalUrl, string TransformedUrl)>();
+
+        // 1. Coba endpoint JSON API baru: /api/comics/{slug}/chapters/{number}/pages
+        var (mangaSlug, chapterNumber) = ExtractChapterRef(fullUrl, chapter.Number);
+        if (!string.IsNullOrWhiteSpace(mangaSlug) && !string.IsNullOrWhiteSpace(chapterNumber))
+        {
+            try
+            {
+                var pagesApiUrl = $"{BaseUrl}/api/comics/{Uri.EscapeDataString(mangaSlug)}/chapters/{Uri.EscapeDataString(chapterNumber)}/pages";
+                var pagesResponse = await GetFromJsonAsync<KomikuChapterPagesResponse>(pagesApiUrl, ct);
+                if (pagesResponse?.Pages != null && pagesResponse.Pages.Count > 0)
+                {
+                    foreach (var page in pagesResponse.Pages.OrderBy(p => p.PageNumber).ThenBy(p => p.Part))
+                    {
+                        var src = page.Src?.Trim() ?? string.Empty;
+                        if (string.IsNullOrWhiteSpace(src)) continue;
+
+                        if (src.StartsWith("//", StringComparison.OrdinalIgnoreCase))
+                            src = "https:" + src;
+                        else if (src.StartsWith("/", StringComparison.OrdinalIgnoreCase))
+                            src = BaseUrl + src;
+
+                        if (!IsChapterImage(src)) continue;
+
+                        var transformed = ResolveImageUrl(src);
+                        chapterImages.Add((src, transformed));
+                    }
+
+                    if (chapterImages.Count > 0) return chapterImages;
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning(ex, "Failed to fetch chapter pages via JSON API for {Url}. Falling back to HTML scraping.", fullUrl);
+            }
+        }
+
+        // 2. Fallback ke SSR HTML reader SvelteKit (<div data-reader=""><section data-chapter="...">...<img src="..."></section></div>)
+        var chapterDoc = await GetHtml(fullUrl, ct: ct);
+        var selector = !string.IsNullOrWhiteSpace(Provider.PageSelectors.Images)
+            ? Provider.PageSelectors.Images
+            : "//div[@data-reader]//img";
+
+        var imageNodes = chapterDoc.DocumentNode.SelectNodes(selector)
+            ?? chapterDoc.DocumentNode.SelectNodes("//section[@data-chapter]//img")
+            ?? chapterDoc.DocumentNode.SelectNodes("//div[@id='Baca_Komik']//img");
+
+        if (imageNodes == null) return chapterImages;
+
+        foreach (var imgNode in imageNodes)
+        {
+            var src = ExtractImageSrc(imgNode);
+            if (string.IsNullOrWhiteSpace(src)) continue;
+
+            if (src.StartsWith("//", StringComparison.OrdinalIgnoreCase))
+                src = "https:" + src;
+            else if (src.StartsWith("/", StringComparison.OrdinalIgnoreCase))
+                src = BaseUrl + src;
+
+            if (!IsChapterImage(src)) continue;
+
+            var onError = imgNode.GetAttributeValue("onerror", string.Empty);
+            var transformed = ResolveImageUrl(src, onError);
+            chapterImages.Add((src, transformed));
+        }
+
+        return chapterImages;
+    }
+
     public override async Task<Chapter> GetChapterPage(
         string mangaTitle,
         Chapter chapter,
@@ -351,43 +469,9 @@ public class KomikuService : ScrapperServiceBase
         var url = chapter.Link;
         if (string.IsNullOrWhiteSpace(url)) return chapter;
         if (!url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
-            url = Provider.BaseUrl.TrimEnd('/') + "/" + url.TrimStart('/');
+            url = BaseUrl + "/" + url.TrimStart('/');
 
-        var chapterDoc = await GetHtml(url, ct: ct);
-        var selector = !string.IsNullOrWhiteSpace(Provider.PageSelectors.Images)
-            ? Provider.PageSelectors.Images
-            : "//div[@id='Baca_Komik']//img";
-
-        var imageNodes = chapterDoc.DocumentNode.SelectNodes(selector);
-        if ((imageNodes == null || imageNodes.Count == 0) && selector.Contains("@src"))
-        {
-            imageNodes = chapterDoc.DocumentNode.SelectNodes("//div[@id='Baca_Komik']//img");
-        }
-        if (imageNodes == null) return chapter;
-
-        var chapterImages = new List<(string OriginalUrl, string TransformedUrl)>();
-        foreach (var imgNode in imageNodes)
-        {
-            var src = ExtractImageSrc(imgNode);
-            if (string.IsNullOrWhiteSpace(src)) continue;
-
-            if (src.StartsWith("//", StringComparison.OrdinalIgnoreCase))
-            {
-                src = "https:" + src;
-            }
-            else if (src.StartsWith("/", StringComparison.OrdinalIgnoreCase))
-            {
-                src = Provider.BaseUrl.TrimEnd('/') + src;
-            }
-
-            if (!IsChapterImage(src)) continue;
-
-            var onError = imgNode.GetAttributeValue("onerror", string.Empty);
-            var transformed = ResolveImageUrl(src, onError);
-
-            chapterImages.Add((src, transformed));
-        }
-
+        var chapterImages = await FetchChapterImageUrlsAsync(chapter, url, ct);
         if (chapterImages.Count == 0) return chapter;
 
         var total = chapterImages.Count;
@@ -459,6 +543,149 @@ public class KomikuService : ScrapperServiceBase
         chapter.AddPages(results.OrderBy(r => r.Index).Where(r => r.Page != null).Select(r => r.Page!).ToList());
         return chapter;
     }
+
+    // DTOs untuk JSON API komiku.to
+    public sealed class KomikuComicDetailResponse
+    {
+        [JsonPropertyName("comic")]
+        public KomikuComicItem? Comic { get; set; }
+    }
+
+    public sealed class KomikuListResponse
+    {
+        [JsonPropertyName("items")]
+        public List<KomikuComicItem> Items { get; set; } = [];
+    }
+
+    public sealed class KomikuComicItem
+    {
+        [JsonPropertyName("id")]
+        public int Id { get; set; }
+
+        [JsonPropertyName("slug")]
+        public string Slug { get; set; } = string.Empty;
+
+        [JsonPropertyName("title")]
+        public string Title { get; set; } = string.Empty;
+
+        [JsonPropertyName("thumbnail")]
+        public KomikuThumbnail? Thumbnail { get; set; }
+
+        [JsonPropertyName("status")]
+        public KomikuTerm? Status { get; set; }
+
+        [JsonPropertyName("type")]
+        public KomikuTerm? Type { get; set; }
+
+        [JsonPropertyName("genres")]
+        public List<KomikuTerm>? Genres { get; set; }
+
+        [JsonPropertyName("latest_chapter")]
+        public KomikuChapterSummary? LatestChapter { get; set; }
+
+        [JsonPropertyName("stats")]
+        public KomikuStats? Stats { get; set; }
+
+        [JsonPropertyName("synopsis")]
+        public string? Synopsis { get; set; }
+
+        [JsonPropertyName("summary")]
+        public string? Summary { get; set; }
+
+        [JsonPropertyName("about")]
+        public string? About { get; set; }
+
+        [JsonPropertyName("creator")]
+        public JsonElement? Creator { get; set; }
+    }
+
+    public sealed class KomikuThumbnail
+    {
+        [JsonPropertyName("width")]
+        public int Width { get; set; }
+
+        [JsonPropertyName("height")]
+        public int Height { get; set; }
+
+        [JsonPropertyName("variants")]
+        public Dictionary<string, string>? Variants { get; set; }
+    }
+
+    public sealed class KomikuTerm
+    {
+        [JsonPropertyName("id")]
+        public int Id { get; set; }
+
+        [JsonPropertyName("name")]
+        public string Name { get; set; } = string.Empty;
+
+        [JsonPropertyName("slug")]
+        public string Slug { get; set; } = string.Empty;
+    }
+
+    public sealed class KomikuStats
+    {
+        [JsonPropertyName("views_total")]
+        public int ViewsTotal { get; set; }
+    }
+
+    public sealed class KomikuChaptersResponse
+    {
+        [JsonPropertyName("chapters")]
+        public List<KomikuChapterSummary> Chapters { get; set; } = [];
+
+        [JsonPropertyName("total")]
+        public int Total { get; set; }
+    }
+
+    public sealed class KomikuChapterSummary
+    {
+        [JsonPropertyName("id")]
+        public int Id { get; set; }
+
+        [JsonPropertyName("number")]
+        public double Number { get; set; }
+
+        [JsonPropertyName("slug")]
+        public string Slug { get; set; } = string.Empty;
+
+        [JsonPropertyName("published_at")]
+        public DateTimeOffset? PublishedAt { get; set; }
+
+        [JsonPropertyName("is_premium")]
+        public bool IsPremium { get; set; }
+
+        [JsonPropertyName("page_count")]
+        public int PageCount { get; set; }
+    }
+
+    public sealed class KomikuChapterPagesResponse
+    {
+        [JsonPropertyName("chapter_id")]
+        public int ChapterId { get; set; }
+
+        [JsonPropertyName("is_premium")]
+        public bool IsPremium { get; set; }
+
+        [JsonPropertyName("pages")]
+        public List<KomikuChapterPageItem> Pages { get; set; } = [];
+    }
+
+    public sealed class KomikuChapterPageItem
+    {
+        [JsonPropertyName("page_number")]
+        public int PageNumber { get; set; }
+
+        [JsonPropertyName("part")]
+        public int Part { get; set; }
+
+        [JsonPropertyName("width")]
+        public int Width { get; set; }
+
+        [JsonPropertyName("height")]
+        public int Height { get; set; }
+
+        [JsonPropertyName("src")]
+        public string Src { get; set; } = string.Empty;
+    }
 }
-
-
