@@ -1,3 +1,4 @@
+using System.Text.Json;
 using HtmlAgilityPack;
 using MangaScrapper.Core.Scrapers.Komiku;
 using Xunit;
@@ -217,5 +218,66 @@ public class KomikuParsingTests
         Assert.Equal(2, imageNodes.Count);
         Assert.Equal("https://img.mangaku.top/upload5/overgeared-new/353/2026-12-19/1.webp", KomikuService.ExtractImageSrc(imageNodes[0]));
         Assert.Equal("https://img.mangaku.top/upload5/overgeared-new/353/2026-12-19/2_part1.webp", KomikuService.ExtractImageSrc(imageNodes[1]));
+    }
+
+    [Fact]
+    public void ComicDetailResponse_ShouldDeserializeWhenAboutIsRichTextObject()
+    {
+        var json = """
+        {
+          "comic": {
+            "id": 7225,
+            "slug": "the-yellow-haired-villain-in-female-main-characters-novel-wants-happiness",
+            "title": "The Yellow-haired Villain",
+            "synopsis": null,
+            "summary": null,
+            "about": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    { "type": "text", "text": "Paragraf pertama." }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "content": [
+                    { "type": "text", "text": "Paragraf " },
+                    { "type": "text", "text": "kedua." }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+        """;
+
+        var response = JsonSerializer.Deserialize<KomikuService.KomikuComicDetailResponse>(json);
+
+        Assert.NotNull(response?.Comic);
+        Assert.Equal("Paragraf pertama.\n\nParagraf kedua.", KomikuService.ExtractRichText(response.Comic.About));
+    }
+
+    [Theory]
+    [InlineData("null", "")]
+    [InlineData("\"Deskripsi singkat\"", "Deskripsi singkat")]
+    public void ComicDetailResponse_ShouldDeserializeWhenAboutIsNullOrString(string aboutJson, string expected)
+    {
+        var json = $$"""
+        {
+          "comic": {
+            "id": 8131,
+            "slug": "gwichonri",
+            "title": "Gwichonri",
+            "about": {{aboutJson}}
+          }
+        }
+        """;
+
+        var response = JsonSerializer.Deserialize<KomikuService.KomikuComicDetailResponse>(json);
+
+        Assert.NotNull(response?.Comic);
+        Assert.Equal(expected, KomikuService.ExtractRichText(response.Comic.About));
     }
 }
