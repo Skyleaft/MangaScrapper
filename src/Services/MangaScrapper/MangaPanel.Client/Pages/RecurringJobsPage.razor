@@ -50,15 +50,37 @@
                     <div class="mb-4">
                         <div class="flex items-center justify-between mb-2 gap-2">
                             <h3 class="font-bold text-text-main text-base sm:text-lg truncate">@job.Id</h3>
-                            <span class="text-[10px] sm:text-xs px-2 py-0.5 sm:py-1 bg-primary/10 text-primary font-bold rounded-lg uppercase tracking-wider flex-shrink-0">
-                                @job.Queue
-                            </span>
+                            <div class="flex items-center gap-1.5 flex-shrink-0">
+                                @if (job.IsWatcher)
+                                {
+                                    <span class="text-[10px] sm:text-xs px-2 py-0.5 sm:py-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold rounded-lg uppercase tracking-wider">
+                                        Watcher
+                                    </span>
+                                }
+                                <span class="text-[10px] sm:text-xs px-2 py-0.5 sm:py-1 bg-primary/10 text-primary font-bold rounded-lg uppercase tracking-wider">
+                                    @job.Queue
+                                </span>
+                            </div>
                         </div>
-                        <p class="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mb-4 truncate">
-                            <span class="font-semibold">Cron:</span> @job.Cron
+                        <p class="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mb-3 truncate">
+                            <span class="font-semibold">Cron:</span> <span class="font-mono">@job.Cron</span>
                         </p>
                         
                         <div class="space-y-1.5 sm:space-y-1">
+                            @if (!string.IsNullOrEmpty(job.Provider))
+                            {
+                                <div class="flex justify-between text-xs text-slate-500">
+                                    <span>Provider:</span>
+                                    <span class="font-semibold text-slate-700 dark:text-slate-300 capitalize">@job.Provider</span>
+                                </div>
+                            }
+                            @if (job.ScrapLastTotalPage.HasValue)
+                            {
+                                <div class="flex justify-between text-xs text-slate-500">
+                                    <span>@(job.IsWatcher ? "Max Pages:" : "Pages:")</span>
+                                    <span class="font-semibold text-slate-700 dark:text-slate-300">@job.ScrapLastTotalPage.Value</span>
+                                </div>
+                            }
                             <div class="flex justify-between text-xs text-slate-500">
                                 <span>Last Run:</span>
                                 <span class="font-semibold text-slate-700 dark:text-slate-300">@(job.LastExecution?.ToLocalTime().ToString("g") ?? "Never")</span>
@@ -74,6 +96,27 @@
                                 </span>
                             </div>
                         </div>
+
+                        @if (job.IsWatcher && job.WatcherStatus != null)
+                        {
+                            <div class="mt-3 pt-3 border-t border-dashed border-border-main space-y-1.5">
+                                <p class="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Watcher Status</p>
+                                <div class="flex justify-between text-xs text-slate-500">
+                                    <span>Watermark:</span>
+                                    <span class="font-semibold text-slate-700 dark:text-slate-300">@(job.WatcherStatus.LastSeenPublishedAt?.ToLocalTime().ToString("g") ?? "None")</span>
+                                </div>
+                                <div class="grid grid-cols-2 gap-2 pt-1">
+                                    <div class="bg-bg-app rounded-lg px-2.5 py-1.5 flex items-center justify-between text-xs">
+                                        <span class="text-slate-500">Pages</span>
+                                        <span class="font-bold text-text-main">@job.WatcherStatus.LastPagesScanned</span>
+                                    </div>
+                                    <div class="bg-bg-app rounded-lg px-2.5 py-1.5 flex items-center justify-between text-xs">
+                                        <span class="text-slate-500">Enqueued</span>
+                                        <span class="font-bold @(job.WatcherStatus.LastEnqueuedCount > 0 ? "text-emerald-500" : "text-text-main")">@job.WatcherStatus.LastEnqueuedCount</span>
+                                    </div>
+                                </div>
+                            </div>
+                        }
                     </div>
                     
                     <div class="flex justify-end gap-2 pt-3 sm:pt-4 border-t border-border-main">
@@ -131,8 +174,16 @@
                 </div>
 
                 <div class="space-y-1.5">
-                    <label class="text-xs font-bold text-slate-500 uppercase tracking-widest">Pages to Scrape</label>
+                    <label class="text-xs font-bold text-slate-500 uppercase tracking-widest">
+                        @(currentJob.Provider == "komiku" ? "Max Pages per Check" : "Pages to Scrape")
+                    </label>
                     <input type="number" min="1" max="10" @bind="currentJob.ScrapLastTotalPage" required class="w-full px-3.5 py-2 bg-bg-app border border-border-main rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all text-xs sm:text-sm text-text-main" />
+                    @if (currentJob.Provider == "komiku")
+                    {
+                        <p class="text-[11px] text-slate-500 dark:text-slate-400">
+                            Watcher mode enabled: stops early once it reaches the last watermark (usually only 1 request per check).
+                        </p>
+                    }
                 </div>
 
                 <div class="flex justify-end gap-2.5 sm:gap-3 pt-4 sm:pt-6">
@@ -213,8 +264,8 @@
         currentJob = new JobRequest 
         { 
             Provider = "komiku",
-            ScrapLastTotalPage = 1,
-            CronExpression = "0 */4 * * *"
+            ScrapLastTotalPage = 3,
+            CronExpression = "*/10 * * * *"
         };
         showModal = true;
     }
@@ -224,14 +275,16 @@
         isEditing = true;
         errorMessage = "";
         
-        var provider = job.Id.ToLower().Contains("kiryuu") ? "kiryuu" : "komiku";
+        var provider = !string.IsNullOrWhiteSpace(job.Provider)
+            ? job.Provider
+            : (job.Id.ToLower().Contains("kiryuu") ? "kiryuu" : "komiku");
         
         currentJob = new JobRequest
         {
             JobId = job.Id,
             CronExpression = job.Cron,
             Provider = provider,
-            ScrapLastTotalPage = 1
+            ScrapLastTotalPage = job.ScrapLastTotalPage ?? (provider == "komiku" ? 3 : 1)
         };
         showModal = true;
     }
@@ -315,6 +368,14 @@
         }
     }
 
+    public class WatcherStatusDto
+    {
+        public DateTime? LastSeenPublishedAt { get; set; }
+        public DateTime LastCheckedAt { get; set; }
+        public int LastPagesScanned { get; set; }
+        public int LastEnqueuedCount { get; set; }
+    }
+
     public class RecurringJobDto
     {
         public string Id { get; set; } = string.Empty;
@@ -324,6 +385,10 @@
         public DateTime? LastExecution { get; set; }
         public string LastJobState { get; set; } = string.Empty;
         public DateTime? CreatedAt { get; set; }
+        public string? Provider { get; set; }
+        public int? ScrapLastTotalPage { get; set; }
+        public bool IsWatcher { get; set; }
+        public WatcherStatusDto? WatcherStatus { get; set; }
     }
 
     public class JobRequest

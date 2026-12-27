@@ -15,4 +15,5 @@ public class MangaMongoDbContext : MongoDbContextBase
     public IMongoCollection<UserDocument> Users => GetCollection<UserDocument>("users");
     public IMongoCollection<UserLibraryDocument> UserLibraries => GetCollection<UserLibraryDocument>("user_libraries");
     public IMongoCollection<UserProgressionDocument> UserProgressions => GetCollection<UserProgressionDocument>("user_progressions");
+    public IMongoCollection<WatcherStateDocument> WatcherStates => GetCollection<WatcherStateDocument>("watcher_states");
 }
