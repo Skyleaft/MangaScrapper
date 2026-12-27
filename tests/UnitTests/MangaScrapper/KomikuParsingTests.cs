@@ -146,4 +146,76 @@ public class KomikuParsingTests
         Assert.Equal("https://img.komiku.org/upload5/overgeared-new/348/2026-11-13/2_part1.webp", chapterImages[1]);
         Assert.Equal("https://img.komiku.org/upload5/overgeared-new/348/2026-11-13/2_part2.webp", chapterImages[2]);
     }
+
+    [Theory]
+    [InlineData("https://komiku.to/manga/overgeared-new", "overgeared-new")]
+    [InlineData("https://komiku.to/manga/one-piece/", "one-piece")]
+    [InlineData("https://komiku.to/manga/overgeared-new?tab=chapters", "overgeared-new")]
+    [InlineData("https://komiku.to/komik/overgeared-new/", "overgeared-new")]
+    [InlineData("/manga/black-clover", "black-clover")]
+    [InlineData("solo-leveling", "solo-leveling")]
+    public void ExtractMangaSlug_ShouldParseNewAndLegacyUrls(string url, string expected)
+    {
+        var slug = KomikuService.ExtractMangaSlug(url);
+        Assert.Equal(expected, slug);
+    }
+
+    [Theory]
+    [InlineData("https://komiku.to/overgeared-new-chapter-353", "overgeared-new", "353")]
+    [InlineData("https://komiku.to/overgeared-new-chapter-0.1", "overgeared-new", "0.1")]
+    [InlineData("/one-piece-chapter-1203", "one-piece", "1203")]
+    [InlineData("https://komiku.to/manga/one-piece/chapter-1203", "one-piece", "1203")]
+    public void ExtractChapterRef_ShouldParseFlatAndNestedChapterUrls(string url, string expectedSlug, string expectedNumber)
+    {
+        var (slug, number) = KomikuService.ExtractChapterRef(url);
+        Assert.Equal(expectedSlug, slug);
+        Assert.Equal(expectedNumber, number);
+    }
+
+    [Fact]
+    public void ExtractThumbnailUrl_ShouldReturnFirstVariantWithoutQueryString()
+    {
+        var thumbnail = new KomikuService.KomikuThumbnail
+        {
+            Width = 596,
+            Height = 806,
+            Variants = new Dictionary<string, string>
+            {
+                ["w596"] = "https://image.komiku.to/pub/overgeared-new/cover/01M9SB5S7QPF61S1X5JQ3CKCKN/cover.webp?v=123"
+            }
+        };
+
+        var result = KomikuService.ExtractThumbnailUrl(thumbnail);
+        Assert.Equal("https://image.komiku.to/pub/overgeared-new/cover/01M9SB5S7QPF61S1X5JQ3CKCKN/cover.webp", result);
+    }
+
+    [Fact]
+    public void SvelteKitReaderHtml_ShouldExtractChapterImages()
+    {
+        var html = """
+        <div class="mx-auto w-full pb-20" data-reader="" style="max-width: 800px;">
+          <section data-chapter="419378" data-number="353" data-slug="chapter-353" class="w-full">
+            <div class="relative w-full bg-muted" data-page="1">
+              <picture>
+                <img src="https://img.mangaku.top/upload5/overgeared-new/353/2026-12-19/1.webp" alt="Komik Overgeared New Chapter 353 gambar 1" referrerpolicy="no-referrer" />
+              </picture>
+            </div>
+            <div class="relative w-full bg-muted" data-page="2">
+              <picture>
+                <img src="https://img.mangaku.top/upload5/overgeared-new/353/2026-12-19/2_part1.webp" alt="Komik Overgeared New Chapter 353 gambar 2" referrerpolicy="no-referrer" />
+              </picture>
+            </div>
+          </section>
+        </div>
+        """;
+
+        var doc = new HtmlDocument();
+        doc.LoadHtml(html);
+
+        var imageNodes = doc.DocumentNode.SelectNodes("//div[@data-reader]//img");
+        Assert.NotNull(imageNodes);
+        Assert.Equal(2, imageNodes.Count);
+        Assert.Equal("https://img.mangaku.top/upload5/overgeared-new/353/2026-12-19/1.webp", KomikuService.ExtractImageSrc(imageNodes[0]));
+        Assert.Equal("https://img.mangaku.top/upload5/overgeared-new/353/2026-12-19/2_part1.webp", KomikuService.ExtractImageSrc(imageNodes[1]));
+    }
 }

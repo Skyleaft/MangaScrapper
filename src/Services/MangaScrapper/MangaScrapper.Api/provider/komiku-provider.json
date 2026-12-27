@@ -1,24 +1,24 @@
 {
   "ProviderName": "Komiku",
-  "BaseUrl": "https://komiku.org",
-  "ProviderIcon": "https://www.nesabamedia.com/apps/wp-content/uploads/2024/01/komiku.png",
+  "BaseUrl": "https://komiku.to",
+  "ProviderIcon": "https://image.komiku.to/pub/site/0/01MAKA5PZN2AVXN6883K4DMQ35/w183.webp",
   "MangaSelectors": {
-    "Title": "//td[text()='Judul Komik' or text()='Judul:']/following-sibling::td",
-    "Author": "//td[text()='Pengarang' or text()='Author:']/following-sibling::td",
-    "Description": "//p[@class='desc']",
-    "Type": "//td[text()='Jenis Komik' or text()='Tipe:']/following-sibling::td",
-    "Status": "//td[text()='Status']/following-sibling::td",
-    "Genres": "//ul[@class='genre']/li/a/span",
-    "Thumbnail": "//div[@class='ims']/img"
+    "Title": "//h1",
+    "Author": "//div[@data-creator-byline]",
+    "Description": "//div[@data-comic-synopsis]",
+    "Type": "//nav//a[contains(@href,'/tipe/')]",
+    "Status": "//div[@data-comic-details]//a[contains(@href,'/status/')]",
+    "Genres": "//div[@data-comic-details]//a[contains(@href,'/genre/')]",
+    "Thumbnail": "//div[@data-comic-intro]//img"
   },
   "ChapterSelectors": {
-    "Rows": "//table[@id='Daftar_Chapter']//tr[position()>1]",
-    "Link": ".//td[@class='judulseries']/a",
-    "ChapterText": ".//td[@class='judulseries']/a/span",
-    "Views": ".//td[@class='pembaca']/i",
-    "UploadDate": ".//td[@class='tanggalseries']"
+    "Rows": "//div[@data-chapter-list]//a[contains(@href,'-chapter-')]",
+    "Link": ".",
+    "ChapterText": ".",
+    "Views": "",
+    "UploadDate": ".//time"
   },
   "PageSelectors": {
-    "Images": "//div[@id='Baca_Komik']//img"
+    "Images": "//div[@data-reader]//img"
   }
 }
